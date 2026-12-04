@@ -38,6 +38,8 @@ PREVIEW = {
             "session_views.clj",
             "session_coordination.clj",
             "session_transfer.clj",
+            "session_migration.clj",
+            "legacy_blake2b.clj",
         )
     },
     "session_ui.bb": "generated/session_ui.bb",

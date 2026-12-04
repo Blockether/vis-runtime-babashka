@@ -1,7 +1,7 @@
 {
   "descriptor_version": 1,
   "id": "babashka",
-  "version": "1.12.217-session-preview.6",
+  "version": "1.12.217-session-preview.7",
   "display_name": "Babashka",
   "language": "clojure",
   "protocol_version": 1,
@@ -83,7 +83,7 @@
     },
     "state": {
       "format_id": "vis-babashka-json",
-      "format_version": 1
+      "format_version": 2
     },
     "prompts": {
       "core": "session/core.txt",

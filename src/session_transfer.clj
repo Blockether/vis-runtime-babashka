@@ -9,11 +9,17 @@
            [java.util.zip ZipEntry ZipInputStream ZipOutputStream]))
 
 (def source-limit (* 4 1024 1024))
+
 (def value-limit (* 16 1024 1024))
+
 (def total-limit (* 128 1024 1024))
+
 (def transfer-limit (* 256 1024 1024))
+
 (def ^:private chunk-limit (* 768 1024))
-(def ^:private manifest-limit (* 8 1024 1024))
+
+(def manifest-limit (* 8 1024 1024))
+
 (def ^:private directory-limit (* 1024 1024))
 
 (defn invalid! [] (throw (ex-info "Give a valid sealed transfer." {:code "invalid_state"})))
@@ -21,8 +27,11 @@
 (defn utf8 [^bytes raw]
   (str (.decode (.newDecoder StandardCharsets/UTF_8) (ByteBuffer/wrap raw))))
 
+(defn hex [raw]
+  (apply str (map #(format "%02x" (bit-and % 255)) raw)))
+
 (defn- digest [^bytes raw]
-  (apply str (map #(format "%02x" (bit-and % 255)) (.digest (MessageDigest/getInstance "SHA-256") raw))))
+  (hex (.digest (MessageDigest/getInstance "SHA-256") raw)))
 
 (defn seal [^bytes raw] {"size" (alength raw) "digest" (digest raw)})
 
@@ -62,7 +71,7 @@
         {:offset offset :data data}))
     (invalid!)))
 
-(defn- put! [^ZipOutputStream zip name ^bytes raw]
+(defn- put! [^ZipOutputStream zip ^String name ^bytes raw]
   (.putNextEntry zip (ZipEntry. name))
   (.write zip raw)
   (.closeEntry zip))
@@ -82,7 +91,7 @@
       (doseq [[name data] files] (put! zip name data)))
     (.toByteArray out)))
 
-(defn- directory-count [^bytes raw]
+(defn- directory [^bytes raw]
   (let [end (- (alength raw) 22)]
     (when (neg? end) (invalid!))
     (let [buffer (doto (.slice (ByteBuffer/wrap raw end 22)) (.order ByteOrder/LITTLE_ENDIAN))
@@ -94,7 +103,25 @@
                      (<= 2 n 1026) (<= (* 46 n) size directory-limit)
                      (pos? start) (= end (+ start size)) (zero? (.getShort buffer 20)))
         (invalid!))
-      n)))
+      [n start end])))
+
+(defn directory-names [^bytes raw]
+  (let [[n start end] (directory raw)
+        end (long end)
+        buffer (doto (ByteBuffer/wrap raw) (.order ByteOrder/LITTLE_ENDIAN))]
+    (loop [left (long n) offset (long start) names #{}]
+      (if (zero? left)
+        (if (= offset end) names (invalid!))
+        (do (when (or (> (+ offset 46) end) (not= 0x02014b50 (.getInt buffer offset))) (invalid!))
+            (let [name-size (bit-and 0xffff (.getShort buffer (+ offset 28)))
+                  extra-size (bit-and 0xffff (.getShort buffer (+ offset 30)))
+                  comment-size (bit-and 0xffff (.getShort buffer (+ offset 32)))
+                  name-start (+ offset 46)
+                  next (+ name-start name-size extra-size comment-size)]
+              (when (or (> next end) (zero? name-size)) (invalid!))
+              (let [name (utf8 (Arrays/copyOfRange raw (int name-start) (int (+ name-start name-size))))]
+                (when (contains? names name) (invalid!))
+                (recur (dec left) next (conj names name)))))))))
 
 (defn- entry! [^ZipInputStream zip name]
   (when-not (= name (some-> (.getNextEntry zip) .getName)) (invalid!)))
@@ -108,22 +135,22 @@
     (when-not (and (= size (alength raw)) (= checksum (digest raw))) (invalid!))
     raw))
 
-(defn- manifest-object [raw]
+(defn manifest-object [raw]
   (let [[value :as items] (take 2 (json/parsed-seq (StringReader. (utf8 raw))))]
     (when-not (and (= 1 (count items)) (map? value)) (invalid!))
     value))
 
-(defn- names? [rows max-length]
+(defn names? [rows max-length]
   (and (map? rows) (<= (count rows) 1024)
        (every? (fn [[k v]]
                  (and (<= (count k) 256) (string? v) (not (empty? v)) (<= (count v) max-length))) rows)))
 
 (defn unbundle [^bytes raw]
-  (let [entries (directory-count raw)]
+  (let [[entries] (directory raw)]
     (with-open [zip (ZipInputStream. (ByteArrayInputStream. raw))]
       (entry! zip "manifest.json")
-      (let [manifest (.readNBytes zip (inc manifest-limit))
-            _ (when (> (alength manifest) manifest-limit) (invalid!))
+      (let [manifest (.readNBytes zip (inc (long manifest-limit)))
+            _ (when (> (alength manifest) (long manifest-limit)) (invalid!))
             {:strs [source values inventory omissions] :as body} (manifest-object manifest)
             path (get source "path")]
         (when-not (and (= #{"source" "values" "inventory" "omissions"} (set (keys body)))

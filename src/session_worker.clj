@@ -3,6 +3,7 @@
             [clojure.string :as str]
             [session-checkpoint :as checkpoint]
             [session-eval :as guest]
+            [session-migration :as migration]
             [session-sdk :as sdk]
             [session-services :as services]
             [session-transfer :as transfer]
@@ -446,6 +447,12 @@
                             (let [raw (checkpoint/capture-bundle guest history (excluded-names peer))]
                               (reset! download raw)
                               (reply! peer id (transfer/seal raw))))
+        "migrate_state" (do (reset! download nil)
+                            (let [raw (transfer/take-upload! upload (get request "seal") transfer/transfer-limit)
+                                  _ (when-not (= #{"id" "op" "from" "seal"} (set (keys request))) (transfer/invalid!))
+                                  converted (migration/migrate (get request "from") raw)]
+                              (reset! download converted)
+                              (reply! peer id (transfer/seal converted))))
         "restore_state" (let [raw (transfer/take-upload! upload (get request "seal") transfer/transfer-limit)
                               _ (when-not (= #{"id" "op" "seal"} (set (keys request))) (transfer/invalid!))
                               {:keys [source values]} (transfer/unbundle raw)
@@ -497,13 +504,13 @@
                  (integer? limit) (<= 4096 limit max-id))
           (do (reset! frame-limit (min limit max-frame))
               (reset! ready? true)
-              (reply! peer id {:protocol_version 1 :capabilities ["bind_tools" "bind_data" "host_call" "session_context" "session_services" "eval_park" "chunked_session"]}))
+              (reply! peer id {:protocol_version 1 :capabilities ["bind_tools" "bind_data" "host_call" "session_context" "session_services" "eval_park" "chunked_session" "migrate_state"]}))
           (bad! "Start with a session protocol version 1 handshake.")))
       (not @ready?) (bad! "Send hello before a session request.")
       (#{"park_eval" "resume_eval"} op) (park-eval! peer request)
       (#{"bind_tools" "bind_data"} op) (bind! peer id op request)
       (#{"capture" "restore"} op) (state! peer id op request)
-      (#{"capture_state" "state_chunk" "restore_state"} op) (transfer-state! peer id op request)
+      (#{"capture_state" "state_chunk" "restore_state" "migrate_state"} op) (transfer-state! peer id op request)
       (= op "eval") (start-eval! peer request)
       (= op "cancel")
       (cond

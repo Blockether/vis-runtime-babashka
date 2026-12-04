@@ -47,7 +47,7 @@ files=("$exe" LICENSE worker.clj vis.clj bb.edn package_tool.clj vis-runtime.jso
        extension_worker.clj extension_bindings.clj extension_sdk.bb extension_ui.bb)
 if (( preview )); then
   cp "$root/vis-runtime-session-preview.json" "$scratch/package/vis-runtime.json"
-  session_sources=(session_worker.clj session_eval.clj session_sdk.clj session_checkpoint.clj session_services.clj session_tasks.clj session_views.clj session_coordination.clj session_transfer.clj)
+  session_sources=(session_worker.clj session_eval.clj session_sdk.clj session_checkpoint.clj session_services.clj session_tasks.clj session_views.clj session_coordination.clj session_transfer.clj session_migration.clj legacy_blake2b.clj)
   for source in "${session_sources[@]}"; do
     cp "$root/src/$source" "$scratch/package/"
   done

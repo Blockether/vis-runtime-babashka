@@ -5,14 +5,17 @@
             [clojure.edn :as edn]
             [clojure.java.io :as io]
             [clojure.string :as str]
-            [lazytest.core :refer [defdescribe expect it]])
-  (:import [java.io BufferedReader]
+            [lazytest.core :refer [defdescribe expect it]]
+            [legacy-blake2b :as blake2b]
+            [session-transfer :as transfer])
+  (:import [java.io BufferedReader ByteArrayInputStream ByteArrayOutputStream]
            [java.lang ProcessHandle]
            [java.net StandardProtocolFamily UnixDomainSocketAddress]
            [java.nio ByteBuffer]
            [java.nio.channels Channels ServerSocketChannel SocketChannel]
            [java.nio.charset StandardCharsets]
-           [java.util Base64]))
+           [java.util Arrays Base64]
+           [java.util.zip ZipEntry ZipInputStream ZipOutputStream]))
 
 (defn- awaited!
   [task]
@@ -62,7 +65,7 @@
 
 (defn- request!
   [host frame]
-  (when (#{"hello" "eval" "stop" "cancel" "bind_tools" "bind_data" "capture" "restore" "park_eval" "resume_eval" "state_chunk" "capture_state" "restore_state"} (:op frame))
+  (when (#{"hello" "eval" "stop" "cancel" "bind_tools" "bind_data" "capture" "restore" "park_eval" "resume_eval" "state_chunk" "capture_state" "restore_state" "migrate_state"} (:op frame))
     (record! (str (:op frame) "_request") frame))
   (raw! host (str (json/generate-string frame) "\n")))
 
@@ -82,7 +85,7 @@
   ([host] (hello! host {}))
   ([host limits]
    (request! host {:id 1 :op "hello" :role "session" :protocol_version 1 :limits limits})
-   (expect (= {:id 1 :value {:protocol_version 1 :capabilities ["bind_tools" "bind_data" "host_call" "session_context" "session_services" "eval_park" "chunked_session"]}} (next-frame! host)))))
+   (expect (= {:id 1 :value {:protocol_version 1 :capabilities ["bind_tools" "bind_data" "host_call" "session_context" "session_services" "eval_park" "chunked_session" "migrate_state"]}} (next-frame! host)))))
 
 (defn- eval!
   ([host id source] (eval! host id source {}))
@@ -506,14 +509,12 @@
       (with-worker
         (fn [host]
           (hello! host)
-          (let [seal {:size 1 :digest (apply str (repeat 64 "a"))}]
-            (doseq [[id frame] [[2 {:op "check_source" :source_ref seal}]
-                                [3 {:op "migrate_state" :from {:runtime_id "fixture" :format_id "fixture" :format_version 1}
-                                    :seal seal}]]]
-              (record! (str (:op frame) "_request") (assoc frame :id id))
-              (request! host (assoc frame :id id))
-              (expect (= [id "unsupported"] ((juxt :id #(get-in % [:error :code])) (next-frame! host))))))
-          (stop! host 4))))
+          (let [seal {:size 1 :digest (apply str (repeat 64 "a"))}
+                frame {:id 2 :op "check_source" :source_ref seal}]
+            (record! "check_source_request" frame)
+            (request! host frame)
+            (expect (= "unsupported" (get-in (next-frame! host) [:error :code]))))
+          (stop! host 3))))
 
   (it "consumes a refused sealed source and accepts a fresh upload"
       (with-worker
@@ -1270,3 +1271,131 @@
                                                "(try (vis/mcp-call 'fixture_server \"echo-dash\") "
                                                "(catch clojure.lang.ExceptionInfo e (:code (ex-data e))))]"))))
           (stop! host 8)))))
+
+(def ^:private legacy-from
+  {:runtime_id "babashka" :format_id "vis-babashka-json" :format_version 1})
+
+(defn- zip-bytes [files]
+  (let [out (ByteArrayOutputStream.)]
+    (with-open [zip (ZipOutputStream. out)]
+      (.setLevel zip 0)
+      (doseq [[name ^bytes raw] (sort-by key files)]
+        (.putNextEntry zip (ZipEntry. ^String name))
+        (.write zip raw)
+        (.closeEntry zip)))
+    (.toByteArray out)))
+
+(defn- entries [^bytes raw]
+  (with-open [zip (ZipInputStream. (ByteArrayInputStream. raw))]
+    (loop [files {}]
+      (if-let [entry (.getNextEntry zip)]
+        (recur (assoc files (.getName entry) (.readAllBytes zip)))
+        files))))
+
+(defn- fixture-files []
+  (let [files (entries (fs/read-all-bytes "test/fixtures/legacy-snapshot/checkpoint.zip"))
+        catalog (json/parse-string (transfer/utf8 (get files "catalog.json")))
+        prefix (str "revisions/" (get catalog "live") "/")]
+    (into {} (keep (fn [[path raw]]
+                     (when (str/starts-with? path prefix) [(subs path (count prefix)) raw]))) files)))
+
+(defn- upload-state! [send! ^bytes raw]
+  (doseq [offset (range 0 (alength raw) 786432)]
+    (let [chunk (Arrays/copyOfRange raw (int offset) (int (min (alength raw) (+ (long offset) 786432))))]
+      (expect (nil? (:error (send! {:op "state_chunk" :action "write" :offset offset
+                                    :data (.encodeToString (Base64/getEncoder) chunk)}))))))
+  (transfer/seal raw))
+
+(defn- download-state! [send! {:keys [size] :as seal}]
+  (let [out (ByteArrayOutputStream.)]
+    (doseq [offset (range 0 size 786432)]
+      (let [chunk (:value (send! {:op "state_chunk" :action "read" :offset offset :size (min (- (long size) (long offset)) 786432)}))]
+        (record! "state_chunk_result" chunk)
+        (expect (= offset (:offset chunk)))
+        (.write out (.decode (Base64/getDecoder) ^String (:data chunk)))))
+    (let [raw (.toByteArray out)]
+      (expect (= seal (update-keys (transfer/seal raw) keyword)))
+      raw)))
+
+(defn- numbered [host id]
+  #(state-request! host (assoc % :id (swap! id inc))))
+
+(defn- change-digest [files]
+  ;; The current compiled adapter writes SHA-256. Make a separate input with
+  ;; the former digest type; do not change the recorded snapshot.
+  (let [manifest (json/parse-string (transfer/utf8 (get files "manifest.json")))
+        old (str (get-in manifest ["values" "nested" "digest"]) ".bin")
+        checksum "072cf67791d8a178e2a9a472350c1764"
+        raw (get files old)]
+    (-> files
+        (dissoc old)
+        (assoc (str checksum ".bin") raw
+               "manifest.json" (.getBytes (json/generate-string (assoc-in manifest ["values" "nested" "digest"] checksum))
+                                          StandardCharsets/UTF_8)))))
+
+(defdescribe session-migration
+  (it "computes the legacy digest across the final block boundary"
+      (doseq [[n expected] [[0 "cae66941d9efbd404e4d88758ea67670"] [127 "8a63b21987a64abd3af831a193427fec"] [128 "40d697295c01d2312035c1fa7d884b8d"] [129 "dcd04926f5dafbeb0bb326f1915d1066"] [257 "19b3536ca160c506b6ab48d4f0a87f3d"]]]
+        (expect (= expected (transfer/hex (blake2b/digest (byte-array n)))))))
+
+  (it "converts a real compiled checkpoint and restores each value in a fresh worker"
+      (let [files (fixture-files)
+            manifest #(json/parse-string (transfer/utf8 (get % "manifest.json")))]
+        (doseq [input [files (change-digest files)]]
+          (let [converted
+                (with-worker
+                  (fn [host]
+                    (hello! host)
+                    (let [id (atom 1)
+                          send! (numbered host id)
+                          upload (upload-state! send! (zip-bytes input))
+                          seal (:value (send! {:op "migrate_state" :from legacy-from :seal upload}))]
+                      (record! "migrate_state_result" seal)
+                      (let [raw (download-state! send! seal)]
+                        (expect (nil? (guest-block! host (swap! id inc) "(ns-resolve *ns* 'greet)")))
+                        (stop! host (swap! id inc))
+                        raw))))
+                output (entries converted)]
+            (expect (= (dissoc (manifest output) "source") (select-keys (manifest files) ["values" "inventory" "omissions"])))
+            (expect (= (vec (get files "helpers.clj")) (vec (get output "helpers.txt"))))
+            (with-worker
+              (fn [host]
+                (hello! host)
+                (let [id (atom 1)
+                      send! (numbered host id)
+                      seal (upload-state! send! converted)]
+                  (expect (nil? (:error (send! {:op "restore_state" :seal seal}))))
+                  (expect (= ["VIS" true true true true true]
+                             (guest-block! host (swap! id inc)
+                                           (str "[(greet \"vis\") "
+                                                "(= scalars [nil true false 42 9007199254740993 42N 7/3 1.25M 0.5 :fixture/tag 'fixture/name \\newline \"Vis/☃\" "
+                                                "#uuid \"00000000-0000-4000-8000-000000000001\" #inst \"2024-01-02T03:04:05.000Z\"]) "
+                                                "(= nested {:items [(list 1 2) #{:a :b}]}) (= {:fixture true} (meta nested)) "
+                                                "(= large (apply str (repeat 800000 \\x))) (nil? (ns-resolve *ns* 'omitted))]"))))
+                  (stop! host (swap! id inc)))))))))
+
+  (it "refuses unknown formats, invalid digests and missing or extra files without altering saved bytes"
+      (let [path "test/fixtures/legacy-snapshot/checkpoint.zip"
+            before (fs/read-all-bytes path)
+            files (fixture-files)
+            bin (first (filter #(str/ends-with? % ".bin") (keys files)))
+            damaged (aclone ^bytes (get files bin))]
+        (aset-byte damaged 0 (unchecked-byte (bit-xor 1 (aget damaged 0))))
+        (with-worker
+          (fn [host]
+            (hello! host)
+            (let [id (atom 1)
+                  send! (numbered host id)]
+              (doseq [[from archive expected]
+                      [[(assoc legacy-from :format_id "other") files "unsupported_state_format"]
+                       [(assoc legacy-from :format_version 2) files "unsupported_state_format"]
+                       [legacy-from (assoc files bin damaged) "invalid_state"]
+                       [legacy-from (dissoc files bin) "unknown_state_artifact"]
+                       [legacy-from (assoc files "extra.txt" (byte-array 1)) "unknown_state_artifact"]]]
+                (let [seal (upload-state! send! (zip-bytes archive))
+                      migrate {:op "migrate_state" :from from :seal seal}]
+                  (expect (= expected (get-in (send! migrate) [:error :code])))
+                  (expect (= "invalid_state" (get-in (send! migrate) [:error :code])))
+                  (expect (= "invalid_state" (get-in (send! {:op "state_chunk" :action "read" :offset 0 :size 1}) [:error :code])))))
+              (stop! host (swap! id inc)))))
+        (expect (Arrays/equals before (fs/read-all-bytes path))))))

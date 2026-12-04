@@ -18,6 +18,7 @@
             [com.blockether.vis.internal.runtime.activation :as activation]
             [com.blockether.vis.internal.runtime.packages :as packages]
             [com.blockether.vis.internal.runtime.process :as process]
+            [com.blockether.vis.internal.session.checkpoint :as checkpoint]
             [com.blockether.vis.internal.session.runtime :as runtime]
             [reitit.ring :as ring]))
 
@@ -157,6 +158,39 @@
                 (and (= "42" (get (run! "(println (answer))") "result"))
                      (not (identical? before (live-process)))))))))
 
+(defn- migration-smoke! [handler root runtime-id]
+  (let [{sid "id"} (request! handler :post "/v1/sessions" 201 "session_created"
+                              {:root root :runtime_id runtime-id})
+        uri (str "/v1/sessions/" sid)
+        run! #(request! handler :post (str uri "/run") 200 "session_block" {:code %})
+        dir (checkpoint/snapshot-dir sid)
+        code (str "(println (greet \"vis\") (count scalars) (count large) "
+                  "(= nested {:items [(list 1 2) #{:a :b}]}) (nil? (ns-resolve *ns* 'omitted)))")]
+    (try
+      (fs/unzip (System/getenv "VIS_SMOKE_LEGACY_SNAPSHOT") dir)
+      (let [before (checkpoint/read-catalog sid)
+            rev (get before "live")
+            revision-dir (checkpoint/revision-dir sid rev)
+            original (into {} (map (fn [file] [file (vec (fs/read-all-bytes file))])) (fs/list-dir revision-dir))
+            first-run (run! code)
+            after (checkpoint/read-catalog sid)
+            receipt (first (get before "receipts"))
+            moved (some #(when (= (get receipt "invocation_id") (get % "invocation_id")) %)
+                        (get after "receipts"))
+            migrated (get moved "revision")]
+        (check! "the generic host migrates a compiled revision before reading state"
+                (and (false? (get first-run "is_error"))
+                     (= "VIS 15 800000 true true" (get first-run "result"))) first-run)
+        (check! "the host moves its receipt and keeps the original revision bytes"
+                (and (string? migrated) (not= rev migrated)
+                     (= (get receipt "omissions") (get moved "omissions"))
+                     (= [rev] (get after "migration_backups"))
+                     (every? (fn [[file raw]] (= raw (vec (fs/read-all-bytes file)))) original)) after)
+        (request! handler :post (str uri "/release") 204 nil)
+        (check! "a fresh worker restores the migrated session"
+                (= first-run (run! code))))
+      (finally (loop/close! sid)))))
+
 (defn- smoke!
   []
   (let [home (fs/create-temp-dir {:prefix "vis-preview-"})
@@ -204,7 +238,8 @@
             (#'activation/load-boot-catalog!)
             (let [handler (ring/ring-handler (#'server/router "test" []))
                   core (slurp (fs/file install (get-in descriptor ["session" "prompts" "core"])))]
-              (run-session! handler root runtime-id core outcome started sid))
+              (run-session! handler root runtime-id core outcome started sid)
+              (migration-smoke! handler root runtime-id))
             (finally (when @sid (loop/close! @sid))))))
       (finally (sqlite/db-close! store) (fs/delete-tree home)))))
 

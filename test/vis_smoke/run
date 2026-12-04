@@ -4,7 +4,8 @@ set -euo pipefail
 [[ $# == 2 ]] || { echo "Usage: test/vis_smoke/run VIS_CHECKOUT PREVIEW_PACKAGE" >&2; exit 2; }
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 VIS_SMOKE_PACKAGE="$(cd "$2" && pwd)"
-export VIS_SMOKE_PACKAGE
+VIS_SMOKE_LEGACY_SNAPSHOT="$here/../fixtures/legacy-snapshot/checkpoint.zip"
+export VIS_SMOKE_PACKAGE VIS_SMOKE_LEGACY_SNAPSHOT
 cd "$1"
 unset VIS_PYTHON_NATIVE_PATH VIS_PYTHON_HOME VIS_RUNTIME_PACKAGE_DIR
 eval "$(bin/require-graalvm --export)"
