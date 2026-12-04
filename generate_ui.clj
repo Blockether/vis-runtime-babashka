@@ -1,9 +1,9 @@
-;; Run from the Vis root: clojure -M <this repository>/generate_ui.clj
-;; It writes generated/extension_ui.bb next to this file.
-(require '[com.blockether.vis.internal.runtime.guest-ui :as ui])
+;; From this repository: /absolute/path/to/bb --classpath src generate_ui.clj
+(require '[babashka.fs :as fs]
+         '[ui.generator :as generator])
 
-(spit (str (.getParentFile (.getAbsoluteFile (java.io.File. ^String *file*))) "/generated/extension_ui.bb")
-      (str ";; Generated from the view schema.\n"
-           "(ns vis (:require [vis.extension :as extension] [cheshire.core]))\n"
-           "(defn call [surface op opts] (if (= surface \"guest_media\") (extension/ui-media! op opts) (throw (ex-info \"Unknown UI operation.\" {}))))\n"
-           (ui/clojure-source)))
+(let [root (fs/parent (fs/absolutize *file*))
+      sources (generator/sources root)
+      output (fs/create-dirs (fs/path root "generated"))]
+  (doseq [[name text] sources]
+    (spit (fs/file output name) text :encoding "UTF-8")))

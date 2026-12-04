@@ -40,8 +40,9 @@ their interpreters and validates the built descriptor against the Vis schema at
 
 - `vis-runtime.json` names the runtime commands and its supported role.
 - `src/` holds the runtime sources. `generated/` holds the generated sources. Do
-  not edit files in `generated/`. The package is flat: `build-package` copies the
-  files from both directories to the package root.
+  not edit files in `generated/`. `build-package` copies only the shipped files
+  to the package root. The stand-alone session worker and its UI file are not
+  in the package.
 - `src/package_tool.clj` reads a JSON request from standard input and writes a JSON
   reply to standard output. `inspect` checks the entry file and function names
   without running the extension. `files` reads classpath paths from the
@@ -52,10 +53,14 @@ their interpreters and validates the built descriptor against the Vis schema at
   paths relative to the snapshot and artifacts. `classpath.json` is for legacy
   installs.
 - `src/extension_bindings.clj` binds extension handlers. `src/extension_sdk.bb`
-  and `generated/extension_ui.bb` supply the extension API. To refresh the
-  generated UI source, use a Vis checkout at `UPSTREAM`. From that checkout's
-  root, run `clojure -M <this repository>/generate_ui.clj`. It writes
-  `generated/extension_ui.bb` in this repository.
+  and `generated/extension_ui.bb` supply the extension API.
+- `src/ui/` holds the Babashka UI templates and naming rules. To generate both UI
+  files, run `target/package/bb --classpath src generate_ui.clj` from this
+  repository. The command uses the copy of the view schema in `fixtures/vis/`.
+  When you update `UPSTREAM`, copy `view.json` from
+  `packages/vis-contract/resources/vis-contract/schema/` at that Vis commit.
+  Set the commit and SHA-256 digest in `fixtures/vis/view-pin.edn`. CI compares
+  the copy with the file at `UPSTREAM`.
 - `test/` contains the package tests.
 
 ## License

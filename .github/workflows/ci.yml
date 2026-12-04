@@ -35,22 +35,25 @@ jobs:
           ./build-package "$platform" "$package"
           test -f "$package/vis-runtime.json"
           test -x "$package/bb"
-          VIS_SESSION_TEST_FRAMES="$RUNNER_TEMP/session-frames.jsonl" "$package/bb" --config bb-test.edn test
-      - name: Validate the descriptor and session frames against the pinned Vis schemas
+          export VIS_SESSION_TEST_FRAMES="$RUNNER_TEMP/session-frames.jsonl"
+          export VIS_UI_TEST_VIEW="$RUNNER_TEMP/session-view.json"
+          "$package/bb" --config bb-test.edn test
+      - name: Validate the descriptor, session frames, and UI fixture
         if: runner.os == 'Linux'
         run: |
           upstream="$(cat UPSTREAM)"
           [[ "$upstream" =~ ^[0-9a-f]{40}$ ]]
           schema="$RUNNER_TEMP/vis-schema"
           mkdir "$schema"
-          for name in common extension runtime-package runtime-protocol; do
+          for name in common extension runtime-package runtime-protocol view; do
             curl --retry 3 -fsSL \
               "https://raw.githubusercontent.com/Blockether/vis/$upstream/packages/vis-contract/resources/vis-contract/schema/$name.json" \
               -o "$schema/$name.json"
           done
+          cmp fixtures/vis/view.json "$schema/view.json"
           python3 -m venv "$RUNNER_TEMP/schema-venv"
           "$RUNNER_TEMP/schema-venv/bin/python" -m pip install 'jsonschema==4.26.0'
-          "$RUNNER_TEMP/schema-venv/bin/python" - "$schema" "$RUNNER_TEMP/vis-babashka-package/vis-runtime.json" "$RUNNER_TEMP/session-frames.jsonl" <<'PY'
+          "$RUNNER_TEMP/schema-venv/bin/python" - "$schema" "$RUNNER_TEMP/vis-babashka-package/vis-runtime.json" "$RUNNER_TEMP/session-frames.jsonl" "$RUNNER_TEMP/session-view.json" <<'PY'
           import json
           import sys
           from pathlib import Path
@@ -74,6 +77,8 @@ jobs:
               definition, frame = json.loads(line)
               ref = {"$ref": f"{protocol['$id']}#/$defs/{definition}"}
               Draft202012Validator(ref, registry=registry).validate(frame)
+          view = {"$ref": f"{schemas['view']['$id']}#/$defs/component"}
+          Draft202012Validator(view, registry=registry).validate(json.loads(Path(sys.argv[4]).read_text()))
           PY
       - name: Verify the release pin for each platform
         if: runner.os == 'Linux'

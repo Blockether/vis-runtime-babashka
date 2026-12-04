@@ -1,1 +1,2 @@
-{:lint-as {lazytest.core/defdescribe clj-kondo.lint-as/def-catch-all}}
+{:lint-as {lazytest.core/around-each clojure.core/fn
+           lazytest.core/defdescribe clj-kondo.lint-as/def-catch-all}}
