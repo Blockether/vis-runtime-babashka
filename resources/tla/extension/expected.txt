@@ -1,0 +1,12 @@
+ExtensionBinding.cfg pass
+mutants/ExtensionBinding_noNew.cfg fail HelloOnlyOnce
+mutants/ExtensionBinding_noReady.cfg fail BindOnlyFromReady
+mutants/ExtensionBinding_noLocalFile.cfg fail BindLocalHandler
+mutants/ExtensionBinding_noMacroCheck.cfg fail BindFunctionNotMacro
+mutants/ExtensionBinding_noTarget.cfg fail InvokeOnlyBoundTarget
+ExtensionHostCall.cfg pass
+mutants/ExtensionHostCall_noOwner.cfg fail OwnerSends
+mutants/ExtensionHostCall_noReplyId.cfg fail ReplyMatchesWaiter
+mutants/ExtensionHostCall_noCancel.cfg fail CancelBeforeRead
+mutants/ExtensionHostCall_noStop.cfg fail StopBeforeRead
+faults/ExtensionHostCall_missingReplyField.cfg fail RequireReplyField
