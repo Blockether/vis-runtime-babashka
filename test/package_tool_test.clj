@@ -13,15 +13,17 @@
 (def ^:private implementation "babashka/extension.bb#ns")
 
 (defn- tool!
-  [op request]
-  (let [exe (-> (ProcessHandle/current) .info .command (.orElse nil))
-        root (str (fs/absolutize "src"))
-        argv (mapv #(.replace % "${runtime_dir}" root) (get-in descriptor ["commands" "package"]))
-        result @(process/process (into (assoc argv 0 exe) [op])
+  ([op request] (tool! op request {}))
+  ([op request environment]
+   (let [exe (-> (ProcessHandle/current) .info .command (.orElse nil))
+         root (str (fs/absolutize "src"))
+         argv (mapv #(.replace ^String % "${runtime_dir}" root) (get-in descriptor ["commands" "package"]))
+         result @(process/process (into (assoc argv 0 exe) [op])
                                   {:in (if (string? request) request (json/generate-string request))
+                                   :extra-env environment
                                    :out :string :err :string})]
-    (when-not (zero? (:exit result)) (throw (ex-info (:err result) result)))
-    (json/parse-string-strict (:out result) true)))
+     (when-not (zero? (:exit result)) (throw (ex-info (:err result) result)))
+     (json/parse-string-strict (:out result) true))))
 
 (defn- fixture!
   [root settings]
@@ -89,7 +91,38 @@
       (.write out (.getBytes "Vendored data." "UTF-8")))
     jar))
 
+(defn- git!
+  [root & args]
+  (let [result @(process/process (into ["git"] args)
+                                 {:dir (str root) :out :string :err :string})]
+    (when-not (zero? (:exit result)) (throw (ex-info (:err result) result)))
+    (.trim ^String (:out result))))
+
 (defdescribe prepare-operation
+  (it "copies a pinned Git dependency without reading the host Git configuration"
+      (let [repo (fs/create-dir (fs/path *root* "dependency"))
+            config (fs/file *root* "host-gitconfig")]
+        (git! repo "init" "--quiet")
+        (fs/create-dir (fs/path repo "src"))
+        (spit (fs/file repo "src/data.txt") "Vendored Git data.")
+        (spit (fs/file repo "deps.edn") "{:paths [\"src\"]}")
+        (git! repo "add" "deps.edn" "src/data.txt")
+        (git! repo "-c" "user.email=test@example.com" "-c" "user.name=Test"
+              "-c" "commit.gpgSign=false" "commit" "--quiet" "-m" "Add dependency files")
+        ;; Git fails if it reads this invalid file, as it does when a jail denies the file.
+        (spit config "[invalid\n")
+        (let [request (prepare-request! *root*
+                                        (pr-str {:paths []
+                                                 :deps {'fixture/git {:git/url (str (.toUri ^java.nio.file.Path repo))
+                                                                      :git/sha (git! repo "rev-parse" "HEAD")}}}))
+              reply (tool! "prepare" request {"GIT_CONFIG_GLOBAL" (str config)
+                                              "GIT_CONFIG_SYSTEM" (str config)
+                                              "GIT_CONFIG_NOSYSTEM" "0"})
+              artifact (some #(when (= "out_dir" (:root %)) (:path %))
+                             (get-in reply [:prepared :classpath]))]
+          (expect (= true (:ok reply)))
+          (expect (= "Vendored Git data." (slurp (fs/file (:out_dir request) artifact "data.txt")))))))
+
   (it "keeps shared paths in order and does not change the snapshot"
       (let [request (prepare-request! *root* "{:paths [\"../shared\" \"src\" \"../shared\"]}")
             snapshot (:snapshot request)]

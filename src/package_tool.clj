@@ -8,7 +8,7 @@
   (:import [java.io File PushbackReader]
            [java.lang ProcessHandle]
            [java.net URI]
-           [java.nio.file CopyOption Files FileVisitOption LinkOption]
+           [java.nio.file CopyOption Files FileVisitOption LinkOption Path]
            [java.nio.file.attribute FileAttribute]
            [java.util.regex Pattern]))
 
@@ -173,7 +173,7 @@
     environment))
 
 (defn- resolve-classpath!
-  [config cache deps]
+  [^Path config ^Path cache deps]
   (let [exe (-> (ProcessHandle/current) .info .command (.orElse nil))
         command [exe "--config" (str config) "-Sdeps"
                  (pr-str {:mvn/local-repo (str (.resolve cache "maven"))})]
@@ -182,6 +182,9 @@
                  :env (let [env (merge (dissoc (into {} (System/getenv)) "BABASHKA_CLASSPATH" "BABASHKA_PRELOADS")
                                        {"BABASHKA_PODS_DIR" (str (.resolve cache "pods"))
                                         "GITLIBS" (str (.resolve cache "gitlibs"))
+                                        ;; Git cannot read the host configuration in the jail.
+                                        "GIT_CONFIG_GLOBAL" (str (.resolve cache "gitconfig"))
+                                        "GIT_CONFIG_NOSYSTEM" "1"
                                         "CLJ_CACHE" (str (.resolve cache "classpath"))
                                         "CLJ_CONFIG" (str (.resolve cache "config"))
                                         "DEPS_CLJ_TOOLS_DIR" (str (.resolve cache "tools"))})]
