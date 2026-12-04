@@ -90,7 +90,9 @@
       (let [v (some-> (find-ns space) ns-map (get member))
             referred? (and (= 'council space) (= 'clojure.core (some-> v meta :ns ns-name)))
             alias (get-in aliases [(symbol (str space) (str member)) :var])]
-        (when (or (targets [space member]) (and v (not referred?) (not= v (old (:target row))) (not= v alias)))
+        (when (or (targets [space member])
+                  (and v (not referred?) (not= v (old (:target row))) (not= v alias)
+                       (not (coordination/placeholder? v))))
           (fail! "invalid_binding" "The tool name already has a binding."))))
     [kept planned replaced]))
 
@@ -101,7 +103,8 @@
     (doseq [id replaced
             :let [{[space member] :target v :var} (get current id)]
             :when (and v (= v (get (ns-interns space) member)))]
-      (ns-unmap space member))
+      (ns-unmap space member)
+      (coordination/release! fail! space member))
     (reset! tools
             (into kept
                   (map (fn [{:keys [id target summary contract params token] :as row}]
@@ -112,6 +115,7 @@
                                    (ns-unmap space member))
                                v (intern (or (find-ns space) (create-ns space)) member
                                          (services/wrap id tools mcp invoke invoke! fail!))]
+                           (coordination/claim! v)
                            (alter-meta! v assoc :doc summary :contract contract)
                            [id (assoc row :var v)]))) planned))))
 

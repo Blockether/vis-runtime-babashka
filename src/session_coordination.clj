@@ -132,6 +132,30 @@
 (defn- mcp-door! [admitted fail!]
   (or (admitted mcp-id) (fail! "tool_not_bound" "The MCP service is not bound.")))
 
+(def ^:private task-members '[run changed])
+
+(defn placeholder?
+  "Return true when the var only reports that the host bound no service."
+  [v]
+  (boolean (::placeholder (meta v))))
+
+(defn- placeholder!
+  [fail! member]
+  (let [v (intern (or (find-ns 'council) (create-ns 'council)) member
+                  (fn [& _] (fail! "unavailable" "No Council Task service is bound.")))]
+    (alter-meta! v assoc ::placeholder true)))
+
+(defn claim!
+  "Mark a var as the binding of a host service."
+  [v]
+  (alter-meta! v dissoc ::placeholder))
+
+(defn release!
+  "Give the typed fault back to a Council Task name after the host removes its service."
+  [fail! space member]
+  (when (and (= 'council space) (some #{member} task-members))
+    (placeholder! fail! member)))
+
 (defn install!
   "Install derived MCP helpers and names whose host service is not available."
   [mcp admitted fail!]
@@ -158,6 +182,4 @@
             (let [args (arguments fail! opts)]
               (call-mcp mcp (mcp-door! admitted fail!) fail! server "prompts/get"
                         (cond-> {"name" prompt} (seq args) (assoc "arguments" args))))))
-  (let [space (or (find-ns 'council) (create-ns 'council))]
-    (doseq [member '[run changed]]
-      (intern space member (fn [& _] (fail! "unavailable" "No Council Task service is bound."))))))
+  (doseq [member task-members] (placeholder! fail! member)))
