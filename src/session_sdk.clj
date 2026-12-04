@@ -1,6 +1,7 @@
 (ns session-sdk
   "Named bindings for the stand-alone session worker."
-  (:require [clojure.string :as str]))
+  (:require [clojure.string :as str]
+            [session-services :as services]))
 
 (defn fail!
   ([code message] (fail! {"code" code "message" message}))
@@ -66,7 +67,7 @@
   [current add remove]
   (let [ids (mapv #(get % "tool") add)
         planned (mapv (fn [{:strs [tool summary contract]}]
-                        {:id tool :target (tool-name tool) :summary summary :contract contract
+                        {:id tool :target (or (services/public-target tool) (tool-name tool)) :summary summary :contract contract
                          :params (parameters contract) :token (Object.)}) add)
         replaced (into (set remove) ids)
         kept (apply dissoc current replaced)
@@ -94,9 +95,9 @@
             (into kept
                   (map (fn [{:keys [id target summary contract params token] :as row}]
                          (let [[space member] target
+                               invoke (fn [& args] (invoke! id token #(named-payload params (vec args))))
                                v (intern (or (find-ns space) (create-ns space)) member
-                                         (fn [& args]
-                                           (invoke! id token #(named-payload params (vec args)))))]
+                                         (services/wrap id tools invoke invoke! fail!))]
                            (alter-meta! v assoc :doc summary :contract contract)
                            [id (assoc row :var v)]))) planned))))
 

@@ -2,6 +2,7 @@
   (:require [babashka.fs :as fs]
             [babashka.process :as process]
             [cheshire.core :as json]
+            [clojure.edn :as edn]
             [clojure.java.io :as io]
             [clojure.string :as str]
             [lazytest.core :refer [defdescribe expect it]])
@@ -78,7 +79,7 @@
   ([host] (hello! host {}))
   ([host limits]
    (request! host {:id 1 :op "hello" :role "session" :protocol_version 1 :limits limits})
-   (expect (= {:id 1 :value {:protocol_version 1 :capabilities ["bind_tools" "bind_data" "host_call" "session_context"]}} (next-frame! host)))))
+   (expect (= {:id 1 :value {:protocol_version 1 :capabilities ["bind_tools" "bind_data" "host_call" "session_context" "session_services"]}} (next-frame! host)))))
 
 (defn- eval!
   ([host id source] (eval! host id source {}))
@@ -654,3 +655,176 @@
           (guest-block! host 8 "(ns-unmap *ns* 'a) (dotimes [n 1025] (intern *ns* (symbol (str \"v\" n)) n)) nil")
           (expect (= "entry_limit" (get-in (state-request! host {:id 9 :op "capture"}) [:error :code])))
           (stop! host 10)))))
+
+(def ^:private file-tools
+  (mapv (fn [[id required optional summary]]
+          {:tool (str "session." id)
+           :summary summary
+           :contract {:parameters (into (mapv #(hash-map :name % :required true) required)
+                                        (map #(hash-map :name % :required false)) optional)}})
+        [["ls" [] ["paths" "options"] "List paths."]
+         ["grep" [] ["query" "paths" "include" "exclude" "is_regex" "context" "limit" "offset"
+                     "is_hidden" "is_ignored" "is_files_only"] "Find files or lines."]
+         ["show" ["path"] ["start" "end" "limit"] "Read lines."]
+         ["edit" ["path" "old"] ["new"] "Replace text."]
+         ["page" ["request"] [] "Read an admitted page."]
+         ["doc" ["facts" "target"] ["live"] "Read help."]
+         ["apropos" ["facts" "pattern"] [] "Find help."]]))
+
+(defn- service-call [id block service payload]
+  {:id id :op "host_call" :call (str "block-" block) :service service :payload payload})
+
+(defn- page-reply [text offset token data]
+  {:__vis_page__ {:text text :next_offset offset :data data
+                  :next (when offset {:door "page_next" :token token})
+                  :all {:door "page_all" :token token}}})
+
+(defn- check-service! [host id block service payload value]
+  (expect (= (service-call id block service payload) (next-frame! host)))
+  (host-reply! host {:id id :value value}))
+
+(defdescribe session-files
+  (it "uses the file doors and keeps page and edit result shapes"
+      (with-worker
+        (fn [host]
+          (hello! host)
+          (bind-tools! host 2 file-tools [])
+          (eval! host 3 (str "(let [listing (vis/ls [\"src\" {:path \"docs\" :depth 2}] {:limit 1}) "
+                             "hits (vis/grep {:query \"two\" :path [\"src\"] :context-lines 0 :limit 1}) "
+                             "lines (vis/show \"src/rows.txt\" {:start 2 :limit 1}) "
+                             "preview (vis/edit \"src/rows.txt\" [[\"two\" \"changed\"]])] "
+                             "[(str listing) (:next-offset listing) (:is-capped hits) (pr-str hits) "
+                             "(str lines) (get lines \"footer\") preview])"))
+          (check-service! host 1 3 "session.ls" {:paths ["src" {:path "docs" :depth 2}] :options {:limit 1}}
+                          (page-reply "src/\n  rows.txt" [1 0] "ls-token" {}))
+          (check-service! host 2 3 "session.grep" {:query "two" :paths ["src"] :context 0 :limit 1}
+                          (page-reply "src/rows.txt  (2)\n2│ two" 1 "grep-token" {}))
+          (check-service! host 3 3 "session.show" {:path "src/rows.txt" :start 2 :limit 1}
+                          (page-reply "src/rows.txt  2-2 of 3\n2│ two" 3 "show-token" {:footer "More lines remain."}))
+          (check-service! host 4 3 "session.edit" {:path "src/rows.txt" :old [["two" "changed"]]}
+                          {:__vis_print__ nil :value "2│ changed"})
+          (expect (= ["src/\n  rows.txt" [1 0] true "src/rows.txt  (2)\n2│ two"
+                      "src/rows.txt  2-2 of 3\n2│ two" "More lines remain." "2│ changed"]
+                     (get-in (next-frame! host) [:value :value])))
+          (eval! host 4 "(vis/ls \"src\" {:as-paths true})")
+          (check-service! host 5 4 "session.ls" {:paths "src" :options {:as_paths true}} ["src/rows.txt"])
+          (expect (= ["src/rows.txt"] (get-in (next-frame! host) [:value :value])))
+          (stop! host 5))))
+
+  (it "passes only sealed requests for next, pages, and all, and preserves their results"
+      (with-worker
+        (fn [host]
+          (hello! host)
+          (bind-tools! host 2 file-tools [])
+          (eval! host 3 "(def first-page (vis/show \"rows.txt\" 1 nil {:limit 1})) nil")
+          (check-service! host 1 3 "session.show" {:path "rows.txt" :start 1 :end nil :limit 1}
+                          (page-reply "1│ one" 2 "first-token" {}))
+          (expect (= {:id 3 :value {:stdout "" :settled true :value nil}} (next-frame! host)))
+          (eval! host 4 (str "(let [tail (vis/next-page first-page)] "
+                             "[(str tail) (vis/next-page tail) (:is-capped tail) "
+                             "(mapv str (vis/pages first-page)) (mapv str (vis/pages first-page 2)) "
+                             "(vis/pages first-page 0) (vis/all first-page) (vis/all first-page nil)])"))
+          (let [tail (page-reply "2│ two" nil "tail-token" {})]
+            (doseq [[id door args reply]
+                    [[2 "page_next" {} tail]
+                     [3 "page_pages" {} [tail]]
+                     [4 "page_pages" {:max_pages 2} [tail]]
+                     [5 "page_pages" {:max_pages 0} []]
+                     [6 "page_all" {} "1│ one\n2│ two"]
+                     [7 "page_all" {:max_pages nil} "1│ one\n2│ two"]]]
+              (check-service! host id 4 "session.page" {:request (merge {:door door :token "first-token"} args)} reply)))
+          (expect (= ["2│ two" nil false ["1│ one" "2│ two"] ["1│ one" "2│ two"] [] "1│ one\n2│ two" "1│ one\n2│ two"]
+                     (get-in (next-frame! host) [:value :value])))
+          (let [page (some #(when (= "session.page" (:tool %)) %) file-tools)]
+            (bind-tools! host 5 [page] ["session.page"]))
+          (eval! host 6 "(vis/next-page first-page)")
+          (expect (= "stale_binding" (get-in (next-frame! host) [:value :error :code])))
+          (stop! host 7))))
+
+  (it "keeps typed file faults and does not treat root facts as grants"
+      (with-worker
+        (fn [host]
+          (hello! host)
+          (bind-tools! host 2 file-tools [])
+          (request! host {:id 3 :op "bind_data" :slots {"session_context" {:session {:id "fixture"}
+                                                                           :filesystem_roots [{:name "refs" :path "/refs" :mode "read-only"}]}}})
+          (expect (= {:id 3 :value nil} (next-frame! host)))
+          (eval! host 4 (str "(try (vis/edit (str (:refs vis/roots) \"/closed.txt\") \"old\" \"new\") "
+                             "(catch clojure.lang.ExceptionInfo e [(get vis/session \"id\") (:code (ex-data e)) "
+                             "(:file/error-type (ex-data e)) (ex-message e)]))"))
+          (check-service! host 1 4 "session.edit" {:path "/refs/closed.txt" :old "old" :new "new"}
+                          {:__vis_file_error__ {:kind "PermissionError" :message "The path is not open for writes."}})
+          (expect (= ["fixture" "PermissionError" "PermissionError" "The path is not open for writes."]
+                     (get-in (next-frame! host) [:value :value])))
+          (eval! host 5 "(vis/show \"missing.txt\")")
+          (check-service! host 2 5 "session.show" {:path "missing.txt"}
+                          {:__vis_file_error__ {:kind "FileNotFoundError" :message "The file is missing."}})
+          (expect (= {:code "FileNotFoundError" :message "The file is missing."}
+                     (get-in (next-frame! host) [:value :error])))
+          (stop! host 6)))))
+
+(defdescribe session-catalog
+  (it "uses current bindings for contracts and help, and keeps discovery display data"
+      (with-worker
+        (fn [host]
+          (hello! host)
+          (bind-tools! host 2 (conj file-tools echo-tool) [])
+          (eval! host 3 (str "(def saved-doc vis/doc) "
+                             "(let [rows (vis/apropos #\"reflect\")] "
+                             "[(boolean (some #{'fixture/reflect-value} (vis/tools))) "
+                             "(symbol? (first (vis/tools))) "
+                             "(get (vis/contract #'fixture/reflect-value) \"parameters\") "
+                             "(vis/doc 'fixture/reflect-value) (:name (first rows)) "
+                             "(:vis/display (meta rows)) (:vis/display (meta (first rows)))])"))
+          (let [frame (next-frame! host)
+                facts (get-in frame [:payload :facts])
+                row-text "tool fixture/reflect-value — Return the value."]
+            (expect (= (service-call 1 3 "session.apropos" {:facts facts :pattern "reflect"}) frame))
+            (expect (some #{"fixture/reflect-value"} (:names facts)))
+            (expect (= "Return the value." (get-in facts [:docs :fixture/reflect-value])))
+            (expect (not-any? #{"session/page"} (:names facts)))
+            (host-reply! host {:id 1 :value {:value [{:kind "tool" :name "fixture/reflect-value" :body "Return the value."}]
+                                             :row_displays [row-text] :__vis_display__ row-text}})
+            (check-service! host 2 3 "session.doc" {:facts facts :target "fixture/reflect-value"} "Tool help.")
+            (expect (= [true true (get-in echo-tool [:contract :parameters]) "Tool help." "fixture/reflect-value" row-text row-text]
+                       (get-in (next-frame! host) [:value :value]))))
+          (let [refreshed (assoc echo-tool :summary "Updated help.")]
+            (bind-tools! host 4 [refreshed] [(:tool echo-tool)]))
+          (eval! host 5 "(vis/doc \"fixture.reflect_value\")")
+          (let [frame (next-frame! host)]
+            (expect (= "fixture/reflect-value" (get-in frame [:payload :target])))
+            (expect (= "Updated help." (get-in frame [:payload :facts :docs :fixture/reflect-value])))
+            (host-reply! host {:id 3 :value "Updated help."}))
+          (expect (= "Updated help." (get-in (next-frame! host) [:value :value])))
+          (bind-tools! host 6 [] [(:tool echo-tool) "session.doc"])
+          (eval! host 7 "[(some #{'fixture/reflect-value} (vis/tools)) (vis/contract 'fixture/reflect-value) (ns-resolve 'vis 'doc) (vis/apropos)]")
+          (let [frame (next-frame! host)]
+            (expect (= "" (get-in frame [:payload :pattern])))
+            (expect (not-any? #{"fixture/reflect-value" "vis/doc"} (get-in frame [:payload :facts :names])))
+            (host-reply! host {:id 4 :value {:value [] :row_displays [] :__vis_display__ "apropos: no matches"}}))
+          (expect (= [nil nil nil []] (get-in (next-frame! host) [:value :value])))
+          (eval! host 8 "(saved-doc)")
+          (expect (= "stale_binding" (get-in (next-frame! host) [:value :error :code])))
+          (stop! host 9))))
+
+  (it "keeps the legacy public names in this group"
+      (let [bound '[ls grep show edit doc apropos contract tools]
+            local '[session roots next-page pages all]
+            waiting-for-host []
+            all-names (into bound local)
+            probe (str "(mapv str (filter (ns-publics 'vis) '" all-names "))")
+            legacy (with-peer true
+                     (fn [host]
+                       (legacy-hello! host)
+                       (legacy-request! host 3 "bind_tools"
+                                        {:tools (mapv #(hash-map :name (str "vis/" %) :id (str %)) bound) :remove []})
+                       (get (legacy-request! host 4 "run_block" (str "(prn " probe ")")) :stdout)))
+            current (with-worker
+                      (fn [host]
+                        (hello! host)
+                        (bind-tools! host 2 file-tools [])
+                        (let [found (guest-block! host 3 probe)]
+                          (stop! host 4)
+                          found)))]
+        (expect (= (mapv str all-names) (edn/read-string legacy)))
+        (expect (= (remove (set waiting-for-host) (edn/read-string legacy)) current)))))

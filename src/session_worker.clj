@@ -4,6 +4,7 @@
             [session-checkpoint :as checkpoint]
             [session-eval :as guest]
             [session-sdk :as sdk]
+            [session-services :as services]
             [vis])
   (:import [java.io BufferedInputStream BufferedReader ByteArrayOutputStream IOException OutputStream OutputStreamWriter StringReader]
            [java.net UnixDomainSocketAddress]
@@ -409,7 +410,7 @@
                  (integer? limit) (<= 4096 limit max-id))
           (do (reset! frame-limit (min limit max-frame))
               (reset! ready? true)
-              (reply! peer id {:protocol_version 1 :capabilities ["bind_tools" "bind_data" "host_call" "session_context"]}))
+              (reply! peer id {:protocol_version 1 :capabilities ["bind_tools" "bind_data" "host_call" "session_context" "session_services"]}))
           (bad! "Start with a session protocol version 1 handshake.")))
       (not @ready?) (bad! "Send hello before a session request.")
       (#{"bind_tools" "bind_data"} op) (bind! peer id op request)
@@ -463,6 +464,7 @@
       (binding [*ns* guest]
         (refer 'clojure.core)
         (alias 'vis 'vis))
+      (services/install-catalog! (:tools peer))
       (.start writer)
       (try (loop [last-id 0]
              (when-let [frame (read-frame! in @(:frame-limit peer))]
