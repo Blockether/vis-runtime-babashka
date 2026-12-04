@@ -1,0 +1,8 @@
+HostWorkerLifecycle.cfg pass
+HostSandboxGrantEpoch.cfg pass
+mutants/HostSandboxGrantEpoch_StaleAdmission.cfg fail CurrentGrantAtEntry
+HostSandboxPersistence.cfg pass
+HostBlockExecution.evidence.cfg pass
+HostBlockExecution.rollback.cfg pass
+HostRuntimeActivation.cfg pass
+HostRuntimeSelectionPrompt.cfg pass

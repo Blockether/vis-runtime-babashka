@@ -13,7 +13,9 @@ protocol.
 - Sources live in `src/`, generated files in `generated/`. Do not edit
   `generated/` by hand. The package is flat: `build-package` copies both to its root.
 - TLA+ models of the guest side live in `resources/tla/`. `bin/check-tla` checks them;
-  the package does not ship them. The Vis repository keeps the host-side models.
+  the package does not ship them. The Vis repository keeps the host-side models with
+  abstract runtime slots. `resources/tla/host/` binds them to this runtime;
+  `host-models.lock` pins their Vis commit and digests.
 - `UPSTREAM` pins the Vis contract. CI validates the descriptor against that pin.
 
 ## Checks
