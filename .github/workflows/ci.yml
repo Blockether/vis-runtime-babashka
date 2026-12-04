@@ -1,0 +1,76 @@
+name: CI
+
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  package:
+    name: Package / ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Build and test the runtime package
+        run: |
+          case "$RUNNER_OS-$RUNNER_ARCH" in
+            Linux-X64) platform=linux-x64 ;;
+            Linux-ARM64) platform=linux-arm64 ;;
+            macOS-X64) platform=macos-x64 ;;
+            macOS-ARM64) platform=macos-arm64 ;;
+            *) echo "Unsupported runner: $RUNNER_OS-$RUNNER_ARCH" >&2; exit 1 ;;
+          esac
+          package="$RUNNER_TEMP/vis-babashka-package"
+          ./build-package "$platform" "$package"
+          test -f "$package/vis-runtime.json"
+          test -x "$package/bb"
+          "$package/bb" --config bb-test.edn test
+      - name: Validate the descriptor against the pinned Vis schema
+        if: runner.os == 'Linux'
+        run: |
+          upstream="$(cat UPSTREAM)"
+          [[ "$upstream" =~ ^[0-9a-f]{40}$ ]]
+          schema="$RUNNER_TEMP/vis-schema"
+          mkdir "$schema"
+          for name in common runtime-package; do
+            curl --retry 3 -fsSL \
+              "https://raw.githubusercontent.com/Blockether/vis/$upstream/packages/vis-contract/resources/vis-contract/schema/$name.json" \
+              -o "$schema/$name.json"
+          done
+          python3 -m venv "$RUNNER_TEMP/schema-venv"
+          "$RUNNER_TEMP/schema-venv/bin/python" -m pip install 'jsonschema==4.26.0'
+          "$RUNNER_TEMP/schema-venv/bin/python" - "$schema" "$RUNNER_TEMP/vis-babashka-package/vis-runtime.json" <<'PY'
+          import json
+          import sys
+          from pathlib import Path
+
+          from jsonschema import Draft202012Validator
+          from referencing import Registry, Resource
+
+          directory = Path(sys.argv[1])
+          schema = json.loads((directory / "runtime-package.json").read_text())
+          common = json.loads((directory / "common.json").read_text())
+          registry = Registry().with_resource(common["$id"], Resource.from_contents(common))
+          Draft202012Validator.check_schema(schema)
+          Draft202012Validator(schema, registry=registry).validate(json.loads(Path(sys.argv[2]).read_text()))
+          PY
+      - name: Verify the release pin for each platform
+        if: runner.os == 'Linux'
+        run: |
+          {
+            read -r _
+            while read -r platform _; do
+              ./build-package --archive "$platform" "$RUNNER_TEMP/vis-babashka-$platform.tar.gz"
+            done
+          } < release.lock

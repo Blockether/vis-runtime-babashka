@@ -1,0 +1,4 @@
+/target/
+/.cpcache/
+/.lsp/
+.DS_Store
