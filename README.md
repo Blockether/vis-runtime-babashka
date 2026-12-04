@@ -39,20 +39,23 @@ their interpreters and validates the built descriptor against the Vis schema at
 ## Layout
 
 - `vis-runtime.json` names the runtime commands and its supported role.
-- `package_tool.clj` reads a JSON request from standard input and writes a JSON
+- `src/` holds the runtime sources. `generated/` holds the generated sources. Do
+  not edit files in `generated/`. The package is flat: `build-package` copies the
+  files from both directories to the package root.
+- `src/package_tool.clj` reads a JSON request from standard input and writes a JSON
   reply to standard output. `inspect` checks the entry file and function names
   without running the extension. `files` reads classpath paths from the
   extension's `bb.edn`. `prepare` resolves dependencies in `cache_dir` and copies
   artifacts to `out_dir`. The snapshot stays read-only.
-- `extension_worker.clj` serves `vis-runtime/1` over the control socket. It loads
+- `src/extension_worker.clj` serves `vis-runtime/1` over the control socket. It loads
   the extension at `bind`. It reads `prepared.classpath` in order and resolves
   paths relative to the snapshot and artifacts. `classpath.json` is for legacy
   installs.
-- `extension_bindings.clj` binds extension handlers. `extension_sdk.bb` and
-  `extension_ui.bb` supply the extension API. To refresh the generated UI source,
-  use a separate Vis checkout at `UPSTREAM`. Run
-  `clojure -M packages/vis-runtime-babashka/generate_ui.clj` from that checkout's
-  root and copy its `extension_ui.bb` here.
+- `src/extension_bindings.clj` binds extension handlers. `src/extension_sdk.bb`
+  and `generated/extension_ui.bb` supply the extension API. To refresh the
+  generated UI source, use a Vis checkout at `UPSTREAM`. From that checkout's
+  root, run `clojure -M <this repository>/generate_ui.clj`. It writes
+  `generated/extension_ui.bb` in this repository.
 - `test/` contains the package tests.
 
 ## License

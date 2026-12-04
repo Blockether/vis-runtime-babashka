@@ -10,6 +10,8 @@ protocol.
 - Distribution starts at the executable `build-package [--archive] PLATFORM OUTPUT`
   in the repository root.
 - Change `vis-runtime.json` `version` if the package payload changes.
+- Sources live in `src/`, generated files in `generated/`. Do not edit
+  `generated/` by hand. The package is flat: `build-package` copies both to its root.
 - `UPSTREAM` pins the Vis contract. CI validates the descriptor against that pin.
 
 ## Checks

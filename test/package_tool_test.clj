@@ -14,7 +14,7 @@
 (defn- tool!
   [op request]
   (let [exe (-> (ProcessHandle/current) .info .command (.orElse nil))
-        root (str (fs/absolutize "."))
+        root (str (fs/absolutize "src"))
         argv (mapv #(.replace % "${runtime_dir}" root) (get-in descriptor ["commands" "package"]))
         result @(process/process (into (assoc argv 0 exe) [op])
                                   {:in (if (string? request) request (json/generate-string request))

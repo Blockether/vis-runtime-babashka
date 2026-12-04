@@ -23,7 +23,7 @@
   [test!]
   (let [dir (fs/create-temp-dir {:dir "/tmp" :prefix "vis-bb-"})
         path (str (fs/path dir "s"))
-        root (str (fs/absolutize "."))
+        root (str (fs/absolutize "src"))
         exe (-> (ProcessHandle/current) .info .command (.orElse nil) fs/absolutize str)]
     (try (with-open [server (ServerSocketChannel/open StandardProtocolFamily/UNIX)]
            (.bind server (UnixDomainSocketAddress/of path))
