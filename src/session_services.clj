@@ -56,6 +56,12 @@
         (get rows (symbol "vis" target))
         (some (fn [[_ row]] (when (= target (:id row)) row)) rows))))
 
+(defn public-contract
+  "Add the guest name and signature to host callable metadata."
+  [target id metadata]
+  (assoc metadata "name" (str (qualified-symbol target))
+         "signature" (or (get signatures id) "[& args]")))
+
 (defn- local-rows [tools]
   (let [ids (set (keys @tools))]
     (cond-> (into (merge local-tools (coordination/help-rows ids))
@@ -73,6 +79,8 @@
   (let [rows (public-rows tools mcp)
         local-tools (local-rows tools)]
     {"names" (mapv str (sort (into (set (keys local-tools)) (keys rows))))
+     "service_names" (into {} (keep (fn [[nm {:keys [id]}]]
+                                      (when (str/starts-with? id "session.") [id (str nm)]))) rows)
      "docs" (into (update-keys local-tools str)
                   (map (fn [[nm {:keys [summary contract]}]]
                          [(str nm) (or (get contract "description") summary)]))

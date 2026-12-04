@@ -1,7 +1,7 @@
 {
   "descriptor_version": 1,
   "id": "babashka",
-  "version": "1.12.217-session-preview.3",
+  "version": "1.12.217-session-preview.4",
   "display_name": "Babashka",
   "language": "clojure",
   "protocol_version": 1,
@@ -49,7 +49,10 @@
           "${runtime_dir}/extension_worker.clj",
           "${control_socket}"
         ]
-      }
+      },
+      "unavailable": [
+        "session"
+      ]
     }
   },
   "sandbox": {

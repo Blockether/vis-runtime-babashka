@@ -52,7 +52,10 @@ def check_descriptors():
     assert preview["version"] != default["version"]
     for role in ("package", "extension"):
         assert preview["commands"][role] == default["commands"][role]
-    assert preview["platforms"] == default["platforms"]
+    assert preview["platforms"] == {
+        **default["platforms"],
+        "windows-x64": {**default["platforms"]["windows-x64"], "unavailable": ["session"]},
+    }
     assert "session" not in preview["platforms"]["windows-x64"]["commands"]
     assert preview["sandbox"]["network"] == {**default["sandbox"]["network"], "session": "policy"}
 

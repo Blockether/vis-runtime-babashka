@@ -4,11 +4,16 @@
             [session-coordination :as coordination]
             [session-services :as services]))
 
+(def ^:private file-error-codes
+  #{"FileNotFoundError" "IsADirectoryError" "NotADirectoryError" "OSError"
+    "PermissionError" "RuntimeError" "TypeError" "ValueError"})
+
 (defn fail!
   ([code message] (fail! {"code" code "message" message}))
   ([{:strs [code message data] :as fault}]
    (throw (ex-info message (cond-> {:code code ::fault true}
-                             (contains? fault "data") (assoc :data data))))))
+                             (contains? fault "data") (assoc :data data)
+                             (and (map? fault) (file-error-codes code)) (assoc :file/error-type code))))))
 
 (defn- member? [s] (boolean (and (string? s) (re-matches #"[A-Za-z_][A-Za-z0-9_!?-]*" s))))
 
@@ -67,9 +72,11 @@
 (defn- plan-tools
   [current mcp add remove]
   (let [ids (mapv #(get % "tool") add)
-        planned (mapv (fn [{:strs [tool summary contract]}]
-                        {:id tool :target (or (services/public-target tool) (tool-name tool)) :summary summary :contract contract
-                         :params (parameters contract) :token (Object.)}) add)
+        planned (mapv (fn [{:strs [tool summary contract public_contract]}]
+                        (let [target (or (services/public-target tool) (tool-name tool))]
+                          {:id tool :target target :summary summary
+                           :contract (if public_contract (services/public-contract target tool public_contract) contract)
+                           :params (parameters contract) :token (Object.)})) add)
         replaced (into (set remove) ids)
         kept (apply dissoc current replaced)
         targets (set (map :target (vals kept)))

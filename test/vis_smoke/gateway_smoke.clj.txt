@@ -61,18 +61,27 @@
               (and (= {"result" "preview stdout" "is_error" false} block)
                    (= {:stdout "preview stdout\n" :value 42 :settled true}
                       (select-keys @outcome [:stdout :value :settled]))) [block @outcome]))
-    (check! "the gateway admits project guidance and applies the history toggle"
-            (= "true tool_disabled"
-               (get (run! (str "(println (contains? (vis/main_agent_instructions) \"is_found\") "
-                               "(try (vis/get_session) "
-                               "(catch clojure.lang.ExceptionInfo e (:code (ex-data e)))))")) "result")))
+    (let [block (run! (str "(println (contains? (vis/main_agent_instructions) \"is_found\") "
+                           "(nil? (ns-resolve 'vis 'get_session)))"))]
+      (check! "the gateway admits project guidance and omits disabled history"
+              (= "true true" (get block "result")) [block @outcome]))
+    (let [block (run! "(println (get (vis/contract 'vis/show) \"name\"))")]
+      (check! "bind_tools projects public metadata instead of the transport contract"
+              (= "vis/show" (get block "result")) block))
+    (let [block (run! "(print (vis/doc 'vis/show))")]
+      (check! "session.doc finds shared help using the bound public name"
+              (and (false? (get block "is_error")) (str/includes? (get block "result") "(vis/show")) block))
+    (let [block (run! (str "(println (try (vis/show \"missing-preview-file.txt\") "
+                           "(catch Exception e (:file/error-type (ex-data e)))))"))]
+      (check! "the file service preserves the fault kind"
+              (= "FileNotFoundError" (get block "result")) block))
     (let [server "preview-fixture"
           fixture (.getCanonicalPath (io/file "test/resources/mcp/fake_mcp_server.py"))]
       (try
         (check! "the session MCP fixture connects"
                 (= [server] (get (mcp/set-session-servers! sid
-                                     {server {"transport" "stdio" "command" "python3"
-                                              "args" [fixture "preview-parity"]}}) "connected")))
+                                                           {server {"transport" "stdio" "command" "python3"
+                                                                    "args" [fixture "preview-parity"]}}) "connected")))
         (check! "the generic adapter supplies MCP catalogs and routes exact calls"
                 (= "true echo: preview"
                    (get (run! (str "(vis/mcp! 'preview-fixture) "
@@ -142,6 +151,12 @@
       (spit (fs/file root "AGENTS.md") "# Fixture workspace\n")
       (fs/create-dirs (fs/parent install))
       (fs/copy-tree source install {:copy-attributes true})
+      (with-redefs-fn {#'packages/platform-token (constantly "windows-x64")}
+        (fn []
+          (check! "the host refuses only the session operation on Windows"
+                  (and (packages/operation-unavailable? descriptor :session)
+                       (not (packages/operation-unavailable? descriptor :extension))
+                       (not (packages/operation-unavailable? descriptor :package))))))
       ;; Use the generic registry path; the pinned gateway still has a bridge for the production ID.
       (spit (fs/file install "vis-runtime.json") (wire/json-str (assoc descriptor "id" runtime-id)))
       (wiring/install!)

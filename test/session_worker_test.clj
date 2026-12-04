@@ -495,6 +495,25 @@
                      (next-frame! host)))
           (stop! host 3))))
 
+  (it "refuses unnegotiated operations without closing the connection"
+      (with-worker
+        (fn [host]
+          (hello! host)
+          (let [seal {:size 1 :digest (apply str (repeat 64 "a"))}
+                frames [{:op "eval" :block "sealed" :source_ref seal :limits {}}
+                        {:op "check_source" :source_ref seal}
+                        {:op "capture_state"}
+                        {:op "state_chunk" :action "read" :offset 0 :size 1}
+                        {:op "restore_state" :seal seal}
+                        {:op "migrate_state" :from {:runtime_id "fixture" :format_id "fixture" :format_version 1}
+                         :seal seal}]]
+            (doseq [[index frame] (map-indexed vector frames)]
+              (let [id (+ index 2)]
+                (when-not (= "eval" (:op frame)) (record! (str (:op frame) "_request") (assoc frame :id id)))
+                (request! host (assoc frame :id id))
+                (expect (= [id "unsupported"] ((juxt :id #(get-in % [:error :code])) (next-frame! host)))))))
+          (stop! host 8))))
+
   (it "closes on malformed input and a repeated request ID"
       (doseq [text ["{\n" "{} {}\n" "null\n" "{\"id\":1,\"op\":\"stop\"}\n"]]
         (with-worker
@@ -808,7 +827,11 @@
                           {:__vis_file_error__ {:kind "FileNotFoundError" :message "The file is missing."}})
           (expect (= {:code "FileNotFoundError" :message "The file is missing."}
                      (get-in (next-frame! host) [:value :error])))
-          (stop! host 6)))))
+          (eval! host 6 "(try (vis/show \"missing.txt\") (catch Exception e (:file/error-type (ex-data e))))")
+          (expect (= "session.show" (:service (next-frame! host))))
+          (host-reply! host {:id 3 :error {:code "FileNotFoundError" :message "The file is missing."}})
+          (expect (= "FileNotFoundError" (get-in (next-frame! host) [:value :value])))
+          (stop! host 7)))))
 
 (defdescribe session-catalog
   (it "uses current bindings for contracts and help, and keeps discovery display data"
@@ -827,6 +850,8 @@
                 facts (get-in frame [:payload :facts])
                 row-text "tool fixture/reflect-value — Return the value."]
             (expect (= (service-call 1 3 "session.apropos" {:facts facts :pattern "reflect"}) frame))
+            (expect (= {:session.apropos "vis/apropos" :session.doc "vis/doc" :session.show "vis/show"}
+                       (select-keys (:service_names facts) [:session.apropos :session.doc :session.show])))
             (expect (some #{"fixture/reflect-value"} (:names facts)))
             (expect (= "Return the value." (get-in facts [:docs :fixture/reflect-value])))
             (expect (not-any? #{"session/page"} (:names facts)))

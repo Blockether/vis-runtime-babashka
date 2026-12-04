@@ -329,9 +329,11 @@
 (defn- bind-tools!
   [{:keys [tools mcp] :as peer} add remove]
   (when-not (and (vector? add) (<= (count add) 1024)
-                 (every? (fn [{:strs [tool contract summary] :as row}]
-                           (and (map? row) (= #{"tool" "contract" "summary"} (set (keys row)))
+                 (every? (fn [{:strs [tool contract summary public_contract] :as row}]
+                           (and (map? row) (every? #{"tool" "contract" "summary" "public_contract"} (keys row))
                                 (name? tool) (map? contract) (valid-limits? contract 0)
+                                (or (not (contains? row "public_contract"))
+                                    (and (map? public_contract) (valid-limits? public_contract 0)))
                                 (text-at-most? summary 4096))) add)
                  (vector? remove) (<= (count remove) 1024) (every? name? remove)
                  (= (count remove) (count (set remove))))
@@ -421,6 +423,8 @@
       (not @ready?) (bad! "Send hello before a session request.")
       (#{"bind_tools" "bind_data"} op) (bind! peer id op request)
       (#{"capture" "restore"} op) (state! peer id op request)
+      (and (= op "eval") (contains? request "source_ref"))
+      (reject! peer id "unsupported" "The session worker does not support sealed source.")
       (= op "eval")
       (let [ms (get limits "timeout_ms")]
         (cond
