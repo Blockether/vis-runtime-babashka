@@ -180,6 +180,18 @@
                  (when (contains? out key) (fail! "invalid_arguments" "Use each grep option once."))
                  (assoc out key value))) {} spec))
 
+(defn- show-range-value [value]
+  ;; File ranges larger than the wire's safe integer limit select the same lines.
+  (if (integer? value) (min value 9007199254740991) value))
+
+(defn- show-arg [arg]
+  (if (map? arg)
+    (into {} (map (fn [[key value]]
+                    [key (if (#{"start" "end" "limit"} (option-key key))
+                           (show-range-value value)
+                           value)])) arg)
+    (show-range-value arg)))
+
 (defn wrap
   "Wrap a binding without giving its public name any additional authority."
   [id tools mcp invoke request! fail!]
@@ -197,7 +209,9 @@
                                           opts (update-keys opts option-key)]
                                       (if (contains? opts "max_pages")
                                         (vis/all page (get opts "max_pages")) page))))
-      "session.show" (fn [& args] (apply call (path-value (vec args))))
+      "session.show" (fn [& args]
+                       (let [args (path-value (vec args))]
+                         (apply call (if (seq args) (into [(first args)] (map show-arg) (rest args)) args))))
       "session.edit" (fn [& args] (apply call (path-value (vec args))))
       "session.doc" (fn doc
                       ([] (doc nil))

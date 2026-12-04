@@ -1,7 +1,7 @@
 {
   "descriptor_version": 1,
   "id": "babashka",
-  "version": "1.12.221",
+  "version": "1.12.222",
   "display_name": "Babashka",
   "language": "clojure",
   "protocol_version": 1,
@@ -83,7 +83,12 @@
     },
     "state": {
       "format_id": "vis-babashka-json",
-      "format_version": 2
+      "format_version": 2,
+      "migrates_from": [
+        "e66f37318fc0d2279a0de32fada6b4ac7feac6a8a48cc7e5ec00a6990e2e11df",
+        "69d84a3d488bea4421b55f5cd83e2f5e1b912b3c25431c31b49d021ae13f9820",
+        "03c7dce53470bf8f819020784b50193ad81f558b4fa459a141a7dcf4e56926ee"
+      ]
     },
     "prompts": {
       "core": "`bb`, your only tool, runs Babashka in a sandbox. Print output with `println`.\nUse `defn` for helpers and `def` for data. These definitions stay across blocks.\nThe session SDK supplies `vis/defs`, `vis/gather`, `vis/session`, and `vis/roots`.\n",

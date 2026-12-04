@@ -808,6 +808,19 @@
           (expect (= ["src/rows.txt"] (get-in (next-frame! host) [:value :value])))
           (stop! host 5))))
 
+  (it "bounds large show ranges before the host call"
+      (with-worker
+        (fn [host]
+          (hello! host)
+          (bind-tools! host 2 file-tools [])
+          (eval! host 3 (str "(vis/show \"rows.txt\" 1208925819614629174706176N "
+                             "1208925819614629174706176N {:limit 1208925819614629174706176N})"))
+          (check-service! host 1 3 "session.show"
+                          {:path "rows.txt" :start 9007199254740991 :end 9007199254740991 :limit 9007199254740991}
+                          (page-reply "rows.txt  0 lines of 1" nil nil {}))
+          (expect (true? (get-in (next-frame! host) [:value :settled])))
+          (stop! host 4))))
+
   (it "passes only sealed requests for next, pages, and all, and preserves their results"
       (with-worker
         (fn [host]
@@ -1402,6 +1415,21 @@
   (it "computes the legacy digest across the final block boundary"
       (doseq [[n expected] [[0 "cae66941d9efbd404e4d88758ea67670"] [127 "8a63b21987a64abd3af831a193427fec"] [128 "40d697295c01d2312035c1fa7d884b8d"] [129 "dcd04926f5dafbeb0bb326f1915d1066"] [257 "19b3536ca160c506b6ab48d4f0a87f3d"]]]
         (expect (= expected (transfer/hex (blake2b/digest (byte-array n)))))))
+
+  (it "publishes a converter for the declared archive pins"
+      (let [exe (-> (ProcessHandle/current) .info .command (.orElse nil) fs/absolutize)
+            descriptor (json/parse-string (slurp (fs/file (fs/parent exe) "vis-runtime.json")) true)
+            pins (get-in descriptor [:session :state :migrates_from])]
+        (expect (= 3 (count pins)))
+        (with-worker
+          (fn [host]
+            (hello! host)
+            (let [id (atom 1)
+                  send! (numbered host id)
+                  upload (upload-state! send! (zip-bytes (fixture-files)))
+                  seal (:value (send! {:op "migrate_state" :from legacy-from :seal upload}))]
+              (expect (contains? (entries (download-state! send! seal)) "manifest.json"))
+              (stop! host (swap! id inc)))))))
 
   (it "converts a real compiled checkpoint and restores each value in a fresh worker"
       (let [files (fixture-files)
