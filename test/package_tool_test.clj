@@ -8,17 +8,16 @@
            [java.lang ProcessHandle]
            [java.util.jar JarEntry JarOutputStream]))
 
-(def ^:private descriptor (json/parse-string (slurp "vis-runtime.json")))
-
 (def ^:private implementation "babashka/extension.bb#ns")
 
 (defn- tool!
   ([op request] (tool! op request {}))
   ([op request environment]
    (let [exe (-> (ProcessHandle/current) .info .command (.orElse nil))
-         root (str (fs/absolutize "src"))
+         root (str (fs/parent exe))
+         descriptor (json/parse-string (slurp (fs/file root "vis-runtime.json")))
          argv (mapv #(.replace ^String % "${runtime_dir}" root) (get-in descriptor ["commands" "package"]))
-         result @(process/process (into (assoc argv 0 exe) [op])
+         result @(process/process (conj argv op)
                                   {:in (if (string? request) request (json/generate-string request))
                                    :extra-env environment
                                    :out :string :err :string})]

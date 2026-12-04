@@ -1,8 +1,8 @@
 # vis-runtime-babashka
 
-Run Babashka extensions in [Vis](https://github.com/Blockether/vis). This
-repository supplies a pinned Babashka interpreter, the extension worker, the
-extension SDK, and a package tool. Vis pins a commit of this repository and runs
+Run Babashka sessions and extensions in [Vis](https://github.com/Blockether/vis). This
+repository supplies a pinned Babashka interpreter, the session and extension workers, their
+SDKs, and a package tool. Vis pins a commit of this repository and runs
 `build-package` to include the runtime in its distribution.
 
 ## Build a package
@@ -22,21 +22,18 @@ interpreter and its license, checks both against `release.lock`, and puts them
 in the package. The package root has `vis-runtime.json` and `bb`. On Windows,
 the executable name is `bb.exe`.
 
-## Preview the session worker
+## Run sessions
 
-On Linux or macOS, use `./build-package --session-preview PLATFORM OUTPUT`.
-Add `--archive` for an archive. The preview has its own version and adds the
-session worker and its prompt files. It does not change the default package.
-Do not install the preview on Windows. The preview does not supply a Windows
-session command.
+The package runs extensions on all listed platforms. It runs sessions on Linux
+and macOS. The descriptor disables the session command on Windows.
 
 The runtime owns the policy for block errors. An ordinary guest read or eval
 error keeps the error and any output and reports `settled: false`. The gateway
 discards changes from that block, starts a new worker on the next block, and
 restores the last saved state.
 
-To test the preview with a local Vis JVM checkout, prepare that checkout at
-`UPSTREAM`. Then run `test/vis_smoke/run VIS_CHECKOUT PREVIEW_PACKAGE` from this
+To test the package with a local Vis JVM checkout, prepare that checkout at
+`UPSTREAM`. Then run `test/vis_smoke/run VIS_CHECKOUT RUNTIME_PACKAGE` from this
 repository. The test uses a temporary runtime store and does not call a model.
 
 ## Test the package
@@ -55,11 +52,10 @@ their interpreters and validates the built descriptor against the Vis schema at
 
 ## Layout
 
-- `vis-runtime.json` names the runtime commands and its supported role.
+- `vis-runtime.json` names the runtime commands and its supported roles.
 - `src/` holds the runtime sources. `generated/` holds the generated sources. Do
   not edit files in `generated/`. `build-package` copies only the shipped files
-  to the package root. The stand-alone session worker and its UI file are not
-  in the package.
+  to the package root and the prompt files to `session/`.
 - `src/package_tool.clj` reads a JSON request from standard input and writes a JSON
   reply to standard output. `inspect` checks the entry file and function names
   without running the extension. `files` reads classpath paths from the
@@ -78,7 +74,9 @@ their interpreters and validates the built descriptor against the Vis schema at
   `packages/vis-contract/resources/vis-contract/schema/` at that Vis commit.
   Set the commit and SHA-256 digest in `fixtures/vis/view-pin.edn`. CI compares
   the copy with the file at `UPSTREAM`.
-- `test/` contains the package tests.
+- `src/session_worker.clj` runs session code over `vis-runtime/1`. It saves and
+  restores session state and can convert known checkpoints from the old worker.
+- `test/` contains the package tests and the old session worker fixture.
 
 ## License
 

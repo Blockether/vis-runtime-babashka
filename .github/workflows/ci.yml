@@ -35,8 +35,6 @@ jobs:
           ./build-package "$platform" "$package"
           test -f "$package/vis-runtime.json"
           test -x "$package/bb"
-          ./build-package --session-preview "$platform" "$package-preview"
-          export VIS_SESSION_TEST_PACKAGE="$package-preview"
           export VIS_SESSION_TEST_FRAMES="$RUNNER_TEMP/session-frames.jsonl"
           export VIS_UI_TEST_VIEW="$RUNNER_TEMP/session-view.json"
           "$package/bb" --config bb-test.edn test
@@ -55,7 +53,7 @@ jobs:
           cmp fixtures/vis/view.json "$schema/view.json"
           python3 -m venv "$RUNNER_TEMP/schema-venv"
           "$RUNNER_TEMP/schema-venv/bin/python" -m pip install 'jsonschema==4.26.0'
-          "$RUNNER_TEMP/schema-venv/bin/python" - "$schema" "$RUNNER_TEMP/vis-babashka-package/vis-runtime.json" "$RUNNER_TEMP/session-frames.jsonl" "$RUNNER_TEMP/session-view.json" "$RUNNER_TEMP/vis-babashka-package-preview/vis-runtime.json" <<'PY'
+          "$RUNNER_TEMP/schema-venv/bin/python" - "$schema" "$RUNNER_TEMP/vis-babashka-package/vis-runtime.json" "$RUNNER_TEMP/session-frames.jsonl" "$RUNNER_TEMP/session-view.json" <<'PY'
           import json
           import sys
           from pathlib import Path
@@ -72,8 +70,7 @@ jobs:
           protocol = schemas["runtime-protocol"]
           for schema in (package, protocol):
               Draft202012Validator.check_schema(schema)
-          for path in (sys.argv[2], sys.argv[5]):
-              Draft202012Validator(package, registry=registry).validate(json.loads(Path(path).read_text()))
+          Draft202012Validator(package, registry=registry).validate(json.loads(Path(sys.argv[2]).read_text()))
           frames = Path(sys.argv[3]).read_text().splitlines()
           assert frames, "No session frames to validate."
           for line in frames:
@@ -94,7 +91,6 @@ jobs:
             while read -r platform _; do
               archive="$RUNNER_TEMP/vis-babashka-$platform.tar.gz"
               ./build-package --archive "$platform" "$archive"
-              ./build-package --session-preview --archive "$platform" "$archive-preview"
-              python3 test/check_archives.py "$platform" "$archive" "$archive-preview"
+              python3 test/check_archives.py "$platform" "$archive"
             done
           } < release.lock

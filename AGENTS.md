@@ -8,10 +8,12 @@ protocol.
 ## Invariants
 
 - Distribution starts at the executable `build-package [--archive] PLATFORM OUTPUT`
-  in the repository root.
+  in the repository root. One package serves extensions and sessions. Windows
+  supports extensions only.
 - Change `vis-runtime.json` `version` if the package payload changes.
 - Sources live in `src/`, generated files in `generated/`. Do not edit
-  `generated/` by hand. The package is flat: `build-package` copies both to its root.
+  `generated/` by hand. `build-package` copies the shipped code to the package
+  root. Keep the compiled session worker in the test fixtures only.
 - TLA+ models of the guest side live in `resources/tla/`. `bin/check-tla` checks them;
   the package does not ship them. The Vis repository keeps the host-side models with
   abstract runtime slots. `resources/tla/host/` binds them to this runtime;

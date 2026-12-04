@@ -16,7 +16,7 @@ This directory binds slot B to this runtime and checks the same models here.
 Facts that the binding states about this runtime:
 
 - The runtime ID is `babashka` and the state format is `vis-babashka-json`
-  (`vis-runtime-session-preview.json`, `session.state.format_id`).
+  (`vis-runtime.json`, `session.state.format_id`).
 - The host does not audit the sandbox policy over RPC before a block of this
   runtime. `HostSandboxGrantEpoch` starts from that slot.
 - The host does not save the state after a guest error of this runtime.

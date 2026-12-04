@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Run the preview against a prepared Vis JVM checkout. No provider is called.
+# Run the runtime package against a prepared Vis JVM checkout. No provider is called.
 set -euo pipefail
-[[ $# == 2 ]] || { echo "Usage: test/vis_smoke/run VIS_CHECKOUT PREVIEW_PACKAGE" >&2; exit 2; }
+[[ $# == 2 ]] || { echo "Usage: test/vis_smoke/run VIS_CHECKOUT RUNTIME_PACKAGE" >&2; exit 2; }
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 VIS_SMOKE_PACKAGE="$(cd "$2" && pwd)"
 VIS_SMOKE_LEGACY_SNAPSHOT="$here/../fixtures/legacy-snapshot/checkpoint.zip"

@@ -56,11 +56,11 @@
             (= ["vis"] (mapv #(get % "owner") common)) common)
     (check! "audit uses the package core under the runtime owner"
             (= [[(str "runtime:" runtime-id) core]] (mapv #(mapv % ["owner" "content"]) rules)) rules)
-    (let [block (run! "(println \"preview stdout\") (+ 19 23)")]
+    (let [block (run! "(println \"smoke stdout\") (+ 19 23)")]
       (check! "generic worker completes hello" (contains? (:capabilities (context)) "session_context"))
       (check! "gateway receives stdout and the generic adapter receives a value"
-              (and (= {"result" "preview stdout" "is_error" false} block)
-                   (= {:stdout "preview stdout\n" :value 42 :settled true}
+              (and (= {"result" "smoke stdout" "is_error" false} block)
+                   (= {:stdout "smoke stdout\n" :value 42 :settled true}
                       (select-keys @outcome [:stdout :value :settled]))) [block @outcome]))
     (let [block (run! (str "(println (contains? (vis/main_agent_instructions) \"is_found\") "
                            "(nil? (ns-resolve 'vis 'get_session)))"))]
@@ -72,22 +72,22 @@
     (let [block (run! "(print (vis/doc 'vis/show))")]
       (check! "session.doc finds shared help using the bound public name"
               (and (false? (get block "is_error")) (str/includes? (get block "result") "(vis/show")) block))
-    (let [block (run! (str "(println (try (vis/show \"missing-preview-file.txt\") "
+    (let [block (run! (str "(println (try (vis/show \"missing-smoke-file.txt\") "
                            "(catch Exception e (:file/error-type (ex-data e)))))"))]
       (check! "the file service preserves the fault kind"
               (= "FileNotFoundError" (get block "result")) block))
-    (let [server "preview-fixture"
+    (let [server "smoke-fixture"
           fixture (.getCanonicalPath (io/file "test/resources/mcp/fake_mcp_server.py"))]
       (try
         (check! "the session MCP fixture connects"
                 (= [server] (get (mcp/set-session-servers! sid
                                                            {server {"transport" "stdio" "command" "python3"
-                                                                    "args" [fixture "preview-parity"]}}) "connected")))
+                                                                    "args" [fixture "smoke-parity"]}}) "connected")))
         (check! "the generic adapter supplies MCP catalogs and routes exact calls"
-                (= "true echo: preview"
-                   (get (run! (str "(vis/mcp! 'preview-fixture) "
-                                   "(println (contains? (vis/contract 'preview_fixture/echo) \"properties\") "
-                                   "(get-in (vis/result (preview_fixture/echo {:msg \"preview\"})) "
+                (= "true echo: smoke"
+                   (get (run! (str "(vis/mcp! 'smoke-fixture) "
+                                   "(println (contains? (vis/contract 'smoke_fixture/echo) \"properties\") "
+                                   "(get-in (vis/result (smoke_fixture/echo {:msg \"smoke\"})) "
                                    "[\"content\" 0 \"text\"]))")) "result")))
         (finally (mcp/clear-session-servers! sid))))
     (let [block (run! (str "(let [app (vis/attach (vis.ui/app \"Fixture\" (vis.ui/heading \"title\" \"Before\"))) "
@@ -125,12 +125,12 @@
               (and (= "42" (get (run! "(println (answer))") "result"))
                    (not (identical? before (live-process))))))
     (let [before (live-process)
-          block (run! "(def saved 100) (println \"partial output\") (throw (Exception. \"preview fault\"))")
+          block (run! "(def saved 100) (println \"partial output\") (throw (Exception. \"smoke fault\"))")
           message (get block "result")]
       (check! "fault keeps partial output and discards the worker"
               (and (true? (get block "is_error"))
                    (str/includes? message "partial output")
-                   (str/includes? message "preview fault")
+                   (str/includes? message "smoke fault")
                    (str/includes? message "discarded the changes")
                    (nil? (context))) block)
       (check! "restart restores the state before the failed block"
@@ -193,10 +193,10 @@
 
 (defn- smoke!
   []
-  (let [home (fs/create-temp-dir {:prefix "vis-preview-"})
+  (let [home (fs/create-temp-dir {:prefix "vis-smoke-"})
         source (System/getenv "VIS_SMOKE_PACKAGE")
         descriptor (wire/parse-json (slurp (io/file source "vis-runtime.json")))
-        runtime-id "babashka-session-preview"
+        runtime-id (get descriptor "id")
         install (fs/path home "runtimes" runtime-id (get descriptor "version"))
         root (str (fs/create-dir (fs/path home "workspace")))
         store (sqlite/db-open! (str (fs/path home "test.db")))
@@ -216,8 +216,6 @@
                   (and (packages/operation-unavailable? descriptor :session)
                        (not (packages/operation-unavailable? descriptor :extension))
                        (not (packages/operation-unavailable? descriptor :package))))))
-      ;; Use the generic registry path; the pinned gateway still has a bridge for the production ID.
-      (spit (fs/file install "vis-runtime.json") (wire/json-str (assoc descriptor "id" runtime-id)))
       (wiring/install!)
       (with-redefs-fn {#'paths/vis-home (constantly (str home))
                        #'config/resolve-db-spec (constantly {:backend :sqlite :datasource (:datasource store)})

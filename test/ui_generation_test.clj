@@ -73,7 +73,7 @@
       (let [legacy (slurp "generated/extension_ui.bb" :encoding "UTF-8")
             ui-start (str/index-of legacy "(ns\n vis.ui\n")
             old-path (str (fs/path *scratch* "legacy-ui.bb"))
-            ;; The gateway loaded this shared body after src/vis.clj. The first
+            ;; The gateway loaded this shared UI body after the base SDK. The first
             ;; three lines in extension_ui.bb are only for extension workers.
             _ (spit old-path (str (slurp "src/vis.clj" :encoding "UTF-8") "\n" (subs legacy ui-start)))
             old (public-views old-path)

@@ -1,12 +1,13 @@
 {
   "descriptor_version": 1,
   "id": "babashka",
-  "version": "1.12.217",
+  "version": "1.12.218",
   "display_name": "Babashka",
   "language": "clojure",
   "protocol_version": 1,
   "roles": [
-    "extension"
+    "extension",
+    "session"
   ],
   "commands": {
     "package": [
@@ -20,6 +21,15 @@
       "--config",
       "${runtime_dir}/bb.edn",
       "${runtime_dir}/extension_worker.clj",
+      "${control_socket}"
+    ],
+    "session": [
+      "${runtime_dir}/bb",
+      "--config",
+      "${runtime_dir}/bb.edn",
+      "--classpath",
+      "${runtime_dir}",
+      "${runtime_dir}/session_worker.clj",
       "${control_socket}"
     ]
   },
@@ -39,7 +49,10 @@
           "${runtime_dir}/extension_worker.clj",
           "${control_socket}"
         ]
-      }
+      },
+      "unavailable": [
+        "session"
+      ]
     }
   },
   "sandbox": {
@@ -50,10 +63,31 @@
       "scratch",
       "cache"
     ],
-    "environment": [{"name": "JAVA_HOME", "read": true}],
+    "environment": [
+      {
+        "name": "JAVA_HOME",
+        "read": true
+      }
+    ],
     "network": {
       "prepare": "proxy",
-      "extension": "policy"
+      "extension": "policy",
+      "session": "policy"
+    }
+  },
+  "session": {
+    "tool": {
+      "name": "bb",
+      "source_parameter": "code",
+      "description": "session/tool.txt"
+    },
+    "state": {
+      "format_id": "vis-babashka-json",
+      "format_version": 2
+    },
+    "prompts": {
+      "core": "session/core.txt",
+      "capabilities": "session/capabilities.txt"
     }
   }
 }

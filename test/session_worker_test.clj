@@ -29,15 +29,17 @@
   (let [dir (fs/create-temp-dir {:dir "/tmp" :prefix "vis-bb-"})
         path (str (fs/path dir "s"))
         exe (-> (ProcessHandle/current) .info .command (.orElse nil) fs/absolutize str)
-        root (if (= role :session)
-               (or (System/getenv "VIS_SESSION_TEST_PACKAGE") (str (fs/absolutize "src")))
-               (str (fs/parent exe)))
-        file (case role :legacy "worker.clj" :extension "extension_worker.clj" :session "session_worker.clj")
-        argv [exe "--config" (str root "/bb.edn") "--classpath" (if (or (not= role :session) (System/getenv "VIS_SESSION_TEST_PACKAGE")) root
-                                                                    (str root ":" (fs/absolutize "generated"))) (str root "/" file) path]]
+        root (str (fs/parent exe))
+        argv (if (= role :legacy)
+               [exe "--config" (str root "/bb.edn") "--classpath" root
+                (str (fs/absolutize "test/fixtures/legacy-worker/compiled_session_worker.clj.txt"))
+                path "fixture"]
+               (let [descriptor (json/parse-string (slurp (fs/file root "vis-runtime.json")) true)]
+                 (mapv #(-> % (str/replace "${runtime_dir}" root) (str/replace "${control_socket}" path))
+                       (get-in descriptor [:commands role]))))]
     (try (with-open [server (ServerSocketChannel/open StandardProtocolFamily/UNIX)]
            (.bind server (UnixDomainSocketAddress/of path))
-           (let [worker (process/process (cond-> argv (= role :legacy) (conj "fixture"))
+           (let [worker (process/process argv
                                          {:dir (str dir) :out :string :err :string})]
              (try (with-open [socket (awaited! (future (.accept server)))
                               in (io/reader (Channels/newInputStream socket) :encoding "UTF-8")]
@@ -603,7 +605,7 @@
   [host]
   (expect (= {:protocol 3 :sdk 2 :capture_codec "json"}
              (select-keys (legacy-request! host 1 "install_runtime" nil) [:protocol :sdk :capture_codec])))
-  ;; The packaged legacy SDK is loaded by worker.clj. The bootstrap is only an acknowledgement here.
+  ;; The legacy fixture loads its own SDK. This request only checks the acknowledgement.
   (expect (nil? (legacy-request! host 2 "install_sdk" {:source "nil"}))))
 
 (defn- portable-values [state] (update state :values #(update-vals % (fn [s] (json/parse-string-strict (decode-text s) true)))))
