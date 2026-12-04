@@ -146,7 +146,7 @@
               (request! "session.page" page-token (constantly {"request" request})))
             (value!))))
 
-(defn- admitted [tools request! fail! id]
+(defn admitted [tools request! fail! id]
   (when-let [token (get-in @tools [id :token])]
     (with-meta (fn [payload]
                  (decode-result tools request! fail! #(request! id token (constantly payload))))

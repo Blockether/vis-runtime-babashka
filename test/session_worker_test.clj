@@ -62,7 +62,7 @@
 
 (defn- request!
   [host frame]
-  (when (#{"hello" "eval" "stop" "cancel" "bind_tools" "bind_data" "capture" "restore"} (:op frame))
+  (when (#{"hello" "eval" "stop" "cancel" "bind_tools" "bind_data" "capture" "restore" "park_eval" "resume_eval"} (:op frame))
     (record! (str (:op frame) "_request") frame))
   (raw! host (str (json/generate-string frame) "\n")))
 
@@ -82,7 +82,7 @@
   ([host] (hello! host {}))
   ([host limits]
    (request! host {:id 1 :op "hello" :role "session" :protocol_version 1 :limits limits})
-   (expect (= {:id 1 :value {:protocol_version 1 :capabilities ["bind_tools" "bind_data" "host_call" "session_context" "session_services"]}} (next-frame! host)))))
+   (expect (= {:id 1 :value {:protocol_version 1 :capabilities ["bind_tools" "bind_data" "host_call" "session_context" "session_services" "eval_park"]}} (next-frame! host)))))
 
 (defn- eval!
   ([host id source] (eval! host id source {}))
@@ -1008,6 +1008,25 @@
                                               (get-in reply [:value :error :code])])))
           (expect (nil? (next-frame! host)))
           (exit! host))))
+
+  (it "keeps a general Task result alive after the eval deadline when the host parks it"
+      (with-worker
+        (fn [host]
+          (hello! host)
+          (bind-tools! host 2 (service-rows [["app_operation" ["view_id" "operation"] ["options"] "Use a live app."]
+                                             ["task_wait" ["handles" "mode"] ["timeout_ms"] "Wait for a Task."]]) [])
+          (eval! host 3 "(vis/result (vis.ui/changed \"app\"))" {:timeout_ms 500})
+          (check-service! host 1 3 "session.app_operation"
+                          {:view_id "app" :operation "watch" :options {:after 0 :after_seq 0}} {:id "task" :token "token"})
+          (expect (= "session.task_wait" (:service (next-frame! host))))
+          (request! host {:id 4 :op "park_eval" :block "block-3" :budget_ms 2500})
+          (expect (= {:id 4 :value {:park 4}} (next-frame! host)))
+          (Thread/sleep 600)
+          (request! host {:id 5 :op "resume_eval" :block "block-3" :park 4})
+          (expect (= {:id 5 :value {:park 4}} (next-frame! host)))
+          (host-reply! host {:id 2 :value {:done [0] :pending [] :outcomes [{:state "done" :value 42}]}})
+          (expect (= 42 (get-in (next-frame! host) [:value :value])))
+          (stop! host 6))))
 
   (it "keeps the eval deadline while the host has not finished a shell wait"
       (with-worker

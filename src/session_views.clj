@@ -1,7 +1,8 @@
 (ns session-views
   "Load local view builders and project the admitted attachment services."
   (:require [clojure.java.io :as io]
-            [clojure.walk :as walk])
+            [clojure.walk :as walk]
+            [session-tasks :as tasks])
   (:import [java.nio.file Path]
            [java.util Base64]))
 
@@ -15,10 +16,19 @@
 (defn load-ui! [] @ui-source)
 
 (defn with-media-port
-  "Bind the active eval's media port. The host at UPSTREAM offers no media door."
-  [fail! run]
-  (with-bindings {@ui-source (fn [_operation _payload]
-                               (fail! "unavailable" "No UI media service is bound."))}
+  "Bind the media port to the admitted service for this eval."
+  [admitted fail! run]
+  (with-bindings {@ui-source (fn [operation request]
+                               (if-let [invoke (admitted "session.view_media")]
+                                 (let [data (get request "data")
+                                       request (cond
+                                                 (bytes? data) (assoc (dissoc request "data") "base64"
+                                                                      (.encodeToString (Base64/getEncoder) ^bytes data))
+                                                 (instance? Path data) (assoc (dissoc request "data") "path" (str data))
+                                                 (contains? request "data") (fail! "TypeError" "Give a path or bytes for media.")
+                                                 :else request)]
+                                   (get (invoke {"operation" operation "request" request}) "fields"))
+                                 (fail! "unavailable" "No UI media service is bound.")))}
     (run)))
 
 (def ^:private names
@@ -93,5 +103,23 @@
               (if-let [invoke (admitted "session.attach")]
                 (invoke {"source" (app-source id)})
                 (fail! "tool_not_bound" "The attachment service is not bound.")))))
-  (doseq [member '[events changed patch close]]
-    (intern 'vis.ui member (fn [& _] (fail! "unavailable" "No live app service is bound.")))))
+  (let [app-call (fn [operation app opts]
+                   (let [id (if (map? app) (get (options app) "view_id") app)]
+                     (if-let [invoke (admitted "session.app_operation")]
+                       (do (when-not (and (string? id) (seq id))
+                             (fail! "invalid_arguments" "Give an app handle or view ID."))
+                           (let [opts (if (#{"events" "watch"} operation)
+                                        (merge (cond-> {"after" (or (when (map? app) (get (options app) "events_cursor")) 0)}
+                                                 (= "watch" operation)
+                                                 (assoc "after_seq" (or (when (map? app) (get-in app ["view" "seq"])) 0))) opts)
+                                        opts)]
+                             (invoke (cond-> {"view_id" id "operation" operation}
+                                       (seq opts) (assoc "options" opts)))))
+                       (fail! "unavailable" "No live app service is bound."))))]
+    (intern 'vis.ui 'events (fn [app & [opts]] (app-call "events" app (options opts))))
+    (intern 'vis.ui 'changed (fn [app & [opts]]
+                               (let [op (admitted "session.task_operation")
+                                     wait (admitted "session.task_wait")]
+                                 (tasks/live (app-call "watch" app (options opts)) op wait))))
+    (intern 'vis.ui 'patch (fn [app patch] (app-call "patch" app {"patch" (walk/postwalk #(if (map? %) (options %) %) patch)})))
+    (intern 'vis.ui 'close (fn [app & [ending]] (app-call "close" app {"ending" (options ending)})))))

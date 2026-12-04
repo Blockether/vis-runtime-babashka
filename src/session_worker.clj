@@ -263,6 +263,7 @@
                 *block-id* id vis/session session vis/roots roots
                 vis/*definitions* (partial guest/definitions guest history (excluded-names peer))]
         (let [result (try {:value (views/with-media-port
+                                    (partial services/admitted (:tools peer) #(host-call! peer %1 %2 %3) sdk/fail!)
                                     sdk/fail!
                                     (fn [] (guest/read-block guest source
                                                              #(let [value (guest/eval-form guest history %)] (.flush out) value))))}
@@ -292,11 +293,12 @@
 (defn- tick!
   [{:keys [lock active] :as peer}]
   (locking lock
-    (when-let [{:keys [interrupted deadline output] :as call} @active]
+    (when-let [{:keys [interrupted deadline output park] :as call} @active]
       (let [now (now-ms)]
         (cond
           interrupted (when (>= now (long (:until interrupted))) (finish-eval! peer call nil))
-          (and deadline (>= now (long deadline))) (interrupt! peer (fault "timeout" "The block exceeded its time limit.") nil)
+          (and park (>= now (long (:until park)))) (interrupt! peer (fault "timeout" "The eval park expired.") nil)
+          (and deadline (not park) (>= now (long deadline))) (interrupt! peer (fault "timeout" "The block exceeded its time limit.") nil)
           (and (< (long @(:sent output)) (long @(:end output))) (< (long @(:timed-events output)) 128))
           (do (flush-output! peer call) (vswap! (:timed-events output) #(inc (long %)))))))))
 
@@ -403,6 +405,34 @@
                                                      (if (:code (ex-data e)) (ex-message e)
                                                          "The checkpoint could not be captured."))} (some? @closing)))))))
 
+(defn- park-eval!
+  [{:keys [active] :as peer} {:strs [id op block budget_ms park] :as frame}]
+  (let [current @active
+        pausing? (= op "park_eval")
+        now (now-ms)
+        lease (:park current)
+        deadline (:deadline current)]
+    (cond
+      (not (and (name? block)
+                (if pausing?
+                  (and (= #{"id" "op" "block" "budget_ms"} (set (keys frame)))
+                       (integer? budget_ms) (<= 1 budget_ms 1810000))
+                  (and (= #{"id" "op" "block" "park"} (set (keys frame))) (id? park)))))
+      (reject! peer id "invalid_request" "Give the eval block and a valid park duration or ID.")
+      (or (not= block (:block current)) (:interrupted current))
+      (reject! peer id "unknown_call" "The eval block is not active.")
+      pausing?
+      (if (or lease (and deadline (<= deadline now)))
+        (reject! peer id "invalid_park" "The eval block cannot enter a park.")
+        (do (swap! active assoc :park {:id id :until (+ now budget_ms)
+                                       :remaining (when deadline (- deadline now))})
+            (reply! peer id {:park id})))
+      (or (not= park (:id lease)) (<= (:until lease) now))
+      (reject! peer id "invalid_park" "The requested eval park is not active.")
+      :else
+      (do (swap! active assoc :park nil :deadline (when-let [ms (:remaining lease)] (+ now ms)))
+          (reply! peer id {:park park})))))
+
 (defn- request!
   [{:keys [active closing ready? frame-limit] :as peer}
    {:strs [id op role protocol_version limits block source call] :as request}]
@@ -418,9 +448,10 @@
                  (integer? limit) (<= 4096 limit max-id))
           (do (reset! frame-limit (min limit max-frame))
               (reset! ready? true)
-              (reply! peer id {:protocol_version 1 :capabilities ["bind_tools" "bind_data" "host_call" "session_context" "session_services"]}))
+              (reply! peer id {:protocol_version 1 :capabilities ["bind_tools" "bind_data" "host_call" "session_context" "session_services" "eval_park"]}))
           (bad! "Start with a session protocol version 1 handshake.")))
       (not @ready?) (bad! "Send hello before a session request.")
+      (#{"park_eval" "resume_eval"} op) (park-eval! peer request)
       (#{"bind_tools" "bind_data"} op) (bind! peer id op request)
       (#{"capture" "restore"} op) (state! peer id op request)
       (and (= op "eval") (contains? request "source_ref"))

@@ -1,7 +1,7 @@
 {
   "descriptor_version": 1,
   "id": "babashka",
-  "version": "1.12.217-session-preview.4",
+  "version": "1.12.217-session-preview.5",
   "display_name": "Babashka",
   "language": "clojure",
   "protocol_version": 1,

@@ -89,6 +89,21 @@
                                    "(get-in (vis/result (preview_fixture/echo {:msg \"preview\"})) "
                                    "[\"content\" 0 \"text\"]))")) "result")))
         (finally (mcp/clear-session-servers! sid))))
+    (let [block (run! (str "(let [app (vis/attach (vis.ui/app \"Fixture\" (vis.ui/heading \"title\" \"Before\"))) "
+                           "w (vis.ui/changed app) cancelled (vis.ui/changed app) "
+                           "snap (vis/snapshot w) stopped (vis/cancel cancelled) "
+                           "events (vis.ui/events app) patched (vis.ui/patch app {:ops [{:op \"set\" :node-id \"title\" :text \"After\"}]}) "
+                           "ready (vis/result w 2000) done (vis/wait-first [w] 2000) "
+                           "closed (vis.ui/close app {:reason \"completed\" :summary \"Done\"})] "
+                           "(println (map? snap) stopped (count (get events \"events\")) "
+                           "(get patched \"seq\") (map? ready) (count (:done done)) (get closed \"is_open\")))"))]
+      (check! "the live app supports events, patches, close and general Tasks"
+              (= "true true 0 1 true 1 false" (get block "result")) [block @outcome]))
+    (let [block (run! (str "(let [b (.decode (java.util.Base64/getDecoder) "
+                           "\"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a0ioAAAAASUVORK5CYII=\")] "
+                           "(println (:width (vis.ui/picture b)) (vis.ui.picture/type b)))"))]
+      (check! "the live media service accepts bytes and probes a picture"
+              (= "1 image/png" (get block "result")) [block @outcome]))
     (let [before (live-process)
           saved (run! "(def saved 41) (defn answer [] (inc saved))")]
       (check! "definitions stay across blocks"
