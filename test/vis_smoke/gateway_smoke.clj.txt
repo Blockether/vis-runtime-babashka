@@ -104,6 +104,16 @@
                            "(println (:width (vis.ui/picture b)) (vis.ui.picture/type b)))"))]
       (check! "the live media service accepts bytes and probes a picture"
               (= "1 image/png" (get block "result")) [block @outcome]))
+    (let [source (str ";" (apply str (repeat 1048576 \x)) "\n"
+                      "(def big (apply str (repeat 2650000 (char 233)))) (println (count big))")
+          block (run! source)
+          before (live-process)]
+      (check! "the host transfers large source and captures a value beyond the inline frame limit"
+              (= "2650000" (get block "result")) (select-keys block ["is_error" "result"]))
+      (request! handler :post (str uri "/release") 204 nil)
+      (let [restored (run! "(println (count big) (int (first big))) (ns-unmap *ns* 'big)")]
+        (check! "a fresh worker restores the large value from the chunked checkpoint"
+                (and (not (identical? before (live-process))) (= "2650000 233" (get restored "result"))) restored)))
     (let [before (live-process)
           saved (run! "(def saved 41) (defn answer [] (inc saved))")]
       (check! "definitions stay across blocks"

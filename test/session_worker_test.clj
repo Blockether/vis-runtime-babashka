@@ -62,7 +62,7 @@
 
 (defn- request!
   [host frame]
-  (when (#{"hello" "eval" "stop" "cancel" "bind_tools" "bind_data" "capture" "restore" "park_eval" "resume_eval"} (:op frame))
+  (when (#{"hello" "eval" "stop" "cancel" "bind_tools" "bind_data" "capture" "restore" "park_eval" "resume_eval" "state_chunk" "capture_state" "restore_state"} (:op frame))
     (record! (str (:op frame) "_request") frame))
   (raw! host (str (json/generate-string frame) "\n")))
 
@@ -82,7 +82,7 @@
   ([host] (hello! host {}))
   ([host limits]
    (request! host {:id 1 :op "hello" :role "session" :protocol_version 1 :limits limits})
-   (expect (= {:id 1 :value {:protocol_version 1 :capabilities ["bind_tools" "bind_data" "host_call" "session_context" "session_services" "eval_park"]}} (next-frame! host)))))
+   (expect (= {:id 1 :value {:protocol_version 1 :capabilities ["bind_tools" "bind_data" "host_call" "session_context" "session_services" "eval_park" "chunked_session"]}} (next-frame! host)))))
 
 (defn- eval!
   ([host id source] (eval! host id source {}))
@@ -94,6 +94,13 @@
   (loop [events []]
     (let [frame (next-frame! host)]
       (if (:event frame) (recur (conj events frame)) [events frame]))))
+
+(defn- guest-block! [host id source]
+  (eval! host id source)
+  (let [{:keys [error value settled]} (:value (second (eval-result! host)))]
+    (expect (true? settled))
+    (expect (nil? error))
+    value))
 
 (defn- output [id data] {:event "output" :stream "stdout" :block (str "block-" id) :data data})
 
@@ -499,20 +506,48 @@
       (with-worker
         (fn [host]
           (hello! host)
-          (let [seal {:size 1 :digest (apply str (repeat 64 "a"))}
-                frames [{:op "eval" :block "sealed" :source_ref seal :limits {}}
-                        {:op "check_source" :source_ref seal}
-                        {:op "capture_state"}
-                        {:op "state_chunk" :action "read" :offset 0 :size 1}
-                        {:op "restore_state" :seal seal}
-                        {:op "migrate_state" :from {:runtime_id "fixture" :format_id "fixture" :format_version 1}
-                         :seal seal}]]
-            (doseq [[index frame] (map-indexed vector frames)]
-              (let [id (+ index 2)]
-                (when-not (= "eval" (:op frame)) (record! (str (:op frame) "_request") (assoc frame :id id)))
-                (request! host (assoc frame :id id))
-                (expect (= [id "unsupported"] ((juxt :id #(get-in % [:error :code])) (next-frame! host)))))))
-          (stop! host 8))))
+          (let [seal {:size 1 :digest (apply str (repeat 64 "a"))}]
+            (doseq [[id frame] [[2 {:op "check_source" :source_ref seal}]
+                                [3 {:op "migrate_state" :from {:runtime_id "fixture" :format_id "fixture" :format_version 1}
+                                    :seal seal}]]]
+              (record! (str (:op frame) "_request") (assoc frame :id id))
+              (request! host (assoc frame :id id))
+              (expect (= [id "unsupported"] ((juxt :id #(get-in % [:error :code])) (next-frame! host))))))
+          (stop! host 4))))
+
+  (it "consumes a refused sealed source and accepts a fresh upload"
+      (with-worker
+        (fn [host]
+          (hello! host)
+          (let [frame {:op "state_chunk" :action "write" :offset 0 :data "NDI="}
+                send! (fn [id op] (request! host (assoc op :id id)) (next-frame! host))
+                sealed (fn [digest] {:op "eval" :block "sealed" :limits {} :source_ref {:size 2 :digest digest}})]
+            (expect (= {:id 2 :value nil} (send! 2 frame)))
+            (expect (= "invalid_source" (get-in (send! 3 (sealed (apply str (repeat 64 "a")))) [:error :code])))
+            (expect (= {:id 4 :value nil} (send! 4 frame)))
+            (expect (= 42 (get-in (send! 5 (sealed "73475cb40a568e8da8a045ced110137e159f890ac4da883b6b17dc651b3a8049")) [:value :value]))))
+          (stop! host 6))))
+
+  (it "verifies checkpoint seals and preserves state on a refused restore"
+      (with-worker
+        (fn [host]
+          (hello! host)
+          (let [send! (fn [id op] (request! host (assoc op :id id)) (next-frame! host))]
+            (expect (= 42 (guest-block! host 2 "(def saved 42) saved")))
+            (let [seal (:value (send! 3 {:op "capture_state"}))
+                  chunk (:value (send! 4 {:op "state_chunk" :action "read" :offset 0 :size (:size seal)}))
+                  upload {:op "state_chunk" :action "write" :offset 0 :data (:data chunk)}
+                  restore {:op "restore_state" :seal seal}]
+              (record! "state_seal" seal)
+              (record! "state_chunk_result" chunk)
+              (expect (= {:id 5 :value nil} (send! 5 upload)))
+              (expect (= "invalid_state"
+                         (get-in (send! 6 (assoc-in restore [:seal :digest] (apply str (repeat 64 "a")))) [:error :code])))
+              (expect (= 42 (guest-block! host 7 "saved")))
+              (expect (= {:id 8 :value nil} (send! 8 upload)))
+              (expect (= {:id 9 :value nil} (send! 9 restore)))
+              (expect (= 42 (guest-block! host 10 "saved")))))
+          (stop! host 11))))
 
   (it "closes on malformed input and a repeated request ID"
       (doseq [text ["{\n" "{} {}\n" "null\n" "{\"id\":1,\"op\":\"stop\"}\n"]]
@@ -554,13 +589,6 @@
 (defn- encode-text [^String text] (.encodeToString (Base64/getEncoder) (.getBytes text StandardCharsets/UTF_8)))
 
 (defn- decode-text [^String text] (String. (.decode (Base64/getDecoder) text) StandardCharsets/UTF_8))
-
-(defn- guest-block! [host id source]
-  (eval! host id source)
-  (let [{:keys [error value settled]} (:value (second (eval-result! host)))]
-    (expect (true? settled))
-    (expect (nil? error))
-    value))
 
 (defn- legacy-request!
   [{:keys [^BufferedReader in] :as host} id op code]

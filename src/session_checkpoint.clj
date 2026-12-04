@@ -2,7 +2,8 @@
   "The legacy session checkpoint codec for the stand-alone worker."
   (:require [cheshire.core :as json]
             [clojure.string :as str]
-            [session-eval :as guest-eval])
+            [session-eval :as guest-eval]
+            [session-transfer :as transfer])
   (:import [java.io BufferedReader ByteArrayOutputStream OutputStream OutputStreamWriter StringReader]
            [java.nio ByteBuffer]
            [java.nio.charset StandardCharsets]
@@ -133,17 +134,17 @@
 (defn- source-limit! [] (fail! "source_limit" "Checkpoint source exceeds the character limit."))
 
 (defn- source-text
-  [forms]
+  [forms chunked?]
   (let [source (json-text {"forms" (map #(encode-value % 0 (volatile! 100000) true) forms)}
-                          (* 4 max-source) source-limit! {})]
-    (when-not (text-at-most? source max-source) (source-limit!))
+                          transfer/source-limit source-limit! {})]
+    (when (and (not chunked?) (not (text-at-most? source max-source))) (source-limit!))
     source))
 
 (defn- value-text
-  [data]
+  [data limit]
   ;; The old worker returns JSON data. Vis stores it with value before type,
   ;; slash escapes, and lower-case hex.
-  (str/replace (json-text (stored-order data) max-value value-limit! {:escape-non-ascii true})
+  (str/replace (json-text (stored-order data) limit value-limit! {:escape-non-ascii true})
                #"\\\\|\\u[0-9A-F]{4}|/"
                #(if (= % "/") "\\/" (str/lower-case %))))
 
@@ -167,8 +168,8 @@
             (seq kept) (with-meta (cons 'declare kept) (meta form))))
     form))
 
-(defn capture
-  [guest history excluded frame-limit]
+(defn- capture*
+  [guest history excluded frame-limit chunked?]
   (let [owned (apply dissoc (ns-interns guest) excluded)
         {:keys [helpers dependencies]} @history
         helpers (filterv (fn [[sym _]] (contains? owned sym)) helpers)
@@ -176,23 +177,30 @@
         remaining (volatile! frame-limit)]
     (count-within-limit! owned)
     (doseq [sym (keys owned)] (name-within-limit! (str sym)))
-    (let [source (source-text (concat (keep (partial keep-dependency excluded) dependencies) (map second helpers)))]
+    (let [source (source-text (concat (keep (partial keep-dependency excluded) dependencies) (map second helpers)) chunked?)
+          limit (if chunked? transfer/value-limit max-value)]
       (assoc (reduce-kv (fn [state sym v]
                           (let [id (str sym)]
                             (if (contains? helper-names sym)
                               (assoc-in state [:inventory id] "helper")
                               (let [state (assoc-in state [:inventory id] "value")]
                                 (if-let [[data] (serializable @v)]
-                                  (let [text (value-text data)
-                                        n (count text)]
-                                    (when (> n max-value) (value-limit!))
-                                    (when (neg? (vswap! remaining - (* 4 (quot (+ n 2) 3))))
-                                      (fail! "frame_limit" "The checkpoint exceeds the reply byte limit."))
-                                    (assoc-in state [:values id] (.encodeToString (Base64/getEncoder) (utf8 text))))
+                                  (let [raw (utf8 (value-text data limit))
+                                        n (alength raw)]
+                                    (when (> n limit) (value-limit!))
+                                    (when (neg? (vswap! remaining - (if chunked? n (* 4 (quot (+ n 2) 3)))))
+                                      (fail! "frame_limit" "The checkpoint exceeds the byte limit."))
+                                    (assoc-in state [:values id] (if chunked? raw (.encodeToString (Base64/getEncoder) raw))))
                                   (assoc-in state [:omissions id] "not_serializable"))))))
                         {:inventory {} :values {} :omissions {}}
                         owned)
-             :source source))))
+             :source (if chunked? (utf8 source) source)))))
+
+(defn capture [guest history excluded frame-limit]
+  (capture* guest history excluded frame-limit false))
+
+(defn capture-bundle [guest history excluded]
+  (transfer/bundle (capture* guest history excluded transfer/total-limit true)))
 
 (defn- parse-one
   [text]
@@ -216,11 +224,11 @@
     sym))
 
 (defn- restore-forms
-  [source excluded]
+  [source excluded chunked?]
   (if (nil? source)
     []
     (do (when-not (string? source) (invalid!))
-        (when-not (text-at-most? source max-source) (source-limit!))
+        (when (and (not chunked?) (not (text-at-most? source max-source))) (source-limit!))
         (let [body (parse-one source)]
           (when-not (and (map? body) (= #{"forms"} (set (keys body))) (vector? (get body "forms")))
             (invalid!))
@@ -238,16 +246,18 @@
 
 (defn prepare-restore
   "Check and decode the complete request before changing any guest state."
-  [source values excluded]
-  (try (when-not (map? values) (invalid!))
-       (count-within-limit! values)
-       {:bindings (into [] (keep (fn [[s data]]
-                                   (let [sym (value-name s)
-                                         value (decode-value (parse-one (decode-bytes data)) 0 (volatile! 100000))]
-                                     (when-not (contains? excluded sym) [sym value])))) values)
-        :forms (restore-forms source excluded)}
-       (catch Exception e
-         (if (:code (ex-data e)) (throw e) (invalid!)))))
+  ([source values excluded] (prepare-restore source values excluded false))
+  ([source values excluded chunked?]
+   (try (when-not (map? values) (invalid!))
+        (count-within-limit! values)
+        {:bindings (into [] (keep (fn [[s data]]
+                                    (let [sym (value-name s)
+                                          value (decode-value (parse-one (if chunked? (transfer/utf8 data) (decode-bytes data)))
+                                                              0 (volatile! 100000))]
+                                      (when-not (contains? excluded sym) [sym value])))) values)
+         :forms (restore-forms source excluded chunked?)}
+        (catch Exception e
+          (if (:code (ex-data e)) (throw e) (invalid!))))))
 
 (defn restore!
   "Replay checked state in the legacy order. A replay error requires a fresh worker."

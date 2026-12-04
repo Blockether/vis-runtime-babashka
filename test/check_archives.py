@@ -37,6 +37,7 @@ PREVIEW = {
             "session_tasks.clj",
             "session_views.clj",
             "session_coordination.clj",
+            "session_transfer.clj",
         )
     },
     "session_ui.bb": "generated/session_ui.bb",

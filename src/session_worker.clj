@@ -5,6 +5,7 @@
             [session-eval :as guest]
             [session-sdk :as sdk]
             [session-services :as services]
+            [session-transfer :as transfer]
             [session-views :as views]
             [vis])
   (:import [java.io BufferedInputStream BufferedReader ByteArrayOutputStream IOException OutputStream OutputStreamWriter StringReader]
@@ -433,9 +434,57 @@
       (do (swap! active assoc :park nil :deadline (when-let [ms (:remaining lease)] (+ now ms)))
           (reply! peer id {:park park})))))
 
+(defn- transfer-state!
+  [{:keys [active guest history upload download closing] :as peer} id op request]
+  (if @active
+    (reject! peer id "worker_busy" "Transfer state between blocks.")
+    (try
+      (case op
+        "state_chunk" (reply! peer id (transfer/chunk! upload download request))
+        "capture_state" (do (when-not (= #{"id" "op"} (set (keys request))) (transfer/invalid!))
+                            (reset! download nil)
+                            (let [raw (checkpoint/capture-bundle guest history (excluded-names peer))]
+                              (reset! download raw)
+                              (reply! peer id (transfer/seal raw))))
+        "restore_state" (let [raw (transfer/take-upload! upload (get request "seal") transfer/transfer-limit)
+                              _ (when-not (= #{"id" "op" "seal"} (set (keys request))) (transfer/invalid!))
+                              {:keys [source values]} (transfer/unbundle raw)
+                              prepared (checkpoint/prepare-restore source values (excluded-names peer) true)]
+                          (try (checkpoint/restore! guest history prepared)
+                               (catch Throwable _
+                                 (reset! closing {})
+                                 (fail! "restore_failed" "Checkpoint replay failed. Start a fresh worker.")))
+                          (reply! peer id nil)))
+      (catch Exception e
+        (send! peer {:id id :error (fault (or (:code (ex-data e)) "invalid_state")
+                                          (if (:code (ex-data e)) (ex-message e) "Give a valid sealed transfer."))}
+               (some? @closing))))))
+
+(defn- start-eval!
+  [{:keys [active frame-limit upload] :as peer} {:strs [id block source source_ref limits] :as request}]
+  (let [sealed? (contains? request "source_ref")
+        fields (set (keys request))
+        ms (get limits "timeout_ms")]
+    (cond
+      @active (reject! peer id "worker_busy" "The worker already has an active block.")
+      (not (and (= fields (conj #{"id" "op" "block" "limits"} (if sealed? "source_ref" "source")))
+                (name? block) (map? limits) (valid-limits? limits 0)
+                (or (not (contains? limits "timeout_ms")) (id? ms))
+                (or sealed? (text-at-most? source max-source))))
+      (do (when sealed? (reset! upload nil))
+          (reject! peer id "invalid_request" "Give a block name, source and valid limits."))
+      :else
+      (try (let [text (if sealed? (transfer/utf8 (transfer/take-upload! upload source_ref transfer/source-limit)) source)
+                 thread (daemon-thread "session-eval" #(evaluate! peer id text))]
+             (reset! active {:id id :block block :output (output-buffer @frame-limit)
+                             :deadline (when ms (+ (now-ms) (long ms))) :thread thread})
+             (.start thread))
+           (catch Exception _
+             (reject! peer id "invalid_source" "Give a valid sealed UTF-8 source transfer."))))))
+
 (defn- request!
   [{:keys [active closing ready? frame-limit] :as peer}
-   {:strs [id op role protocol_version limits block source call] :as request}]
+   {:strs [id op role protocol_version limits call] :as request}]
   (let [keys? #(= (set (keys request)) %)
         limits? (and (map? limits) (valid-limits? limits 0))
         bad! #(reject! peer id "invalid_request" %)]
@@ -448,26 +497,14 @@
                  (integer? limit) (<= 4096 limit max-id))
           (do (reset! frame-limit (min limit max-frame))
               (reset! ready? true)
-              (reply! peer id {:protocol_version 1 :capabilities ["bind_tools" "bind_data" "host_call" "session_context" "session_services" "eval_park"]}))
+              (reply! peer id {:protocol_version 1 :capabilities ["bind_tools" "bind_data" "host_call" "session_context" "session_services" "eval_park" "chunked_session"]}))
           (bad! "Start with a session protocol version 1 handshake.")))
       (not @ready?) (bad! "Send hello before a session request.")
       (#{"park_eval" "resume_eval"} op) (park-eval! peer request)
       (#{"bind_tools" "bind_data"} op) (bind! peer id op request)
       (#{"capture" "restore"} op) (state! peer id op request)
-      (and (= op "eval") (contains? request "source_ref"))
-      (reject! peer id "unsupported" "The session worker does not support sealed source.")
-      (= op "eval")
-      (let [ms (get limits "timeout_ms")]
-        (cond
-          (not (and (keys? #{"op" "id" "block" "source" "limits"}) (name? block)
-                    (text-at-most? source max-source) limits?
-                    (or (not (contains? limits "timeout_ms")) (id? ms))))
-          (bad! "Give a block name, source and valid limits.")
-          @active (reject! peer id "worker_busy" "The worker already has an active block.")
-          :else (let [thread (daemon-thread "session-eval" #(evaluate! peer id source))]
-                  (reset! active {:id id :block block :output (output-buffer @frame-limit)
-                                  :deadline (when ms (+ (now-ms) (long ms))) :thread thread})
-                  (.start thread))))
+      (#{"capture_state" "state_chunk" "restore_state"} op) (transfer-state! peer id op request)
+      (= op "eval") (start-eval! peer request)
       (= op "cancel")
       (cond
         (not (and (keys? #{"op" "id" "call"}) (or (name? call) (id? call))))
@@ -500,6 +537,7 @@
                 :ready? (atom false) :frame-limit (atom max-frame) :outbox (ArrayBlockingQueue. 64)
                 :tools (atom {}) :mcp (atom {}) :slots (atom {}) :pending (atom {}) :reverse-id (atom 0)
                 :history (atom {:helpers [] :dependencies []})
+                :upload (atom nil) :download (atom nil)
                 :failure (atom nil)}
           writer (daemon-thread "session-writer" #(writer-loop! peer))]
       (binding [*ns* guest]
