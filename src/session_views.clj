@@ -1,24 +1,38 @@
 (ns session-views
   "Load local view builders and project the admitted attachment services."
   (:require [clojure.java.io :as io]
+            [clojure.string :as str]
             [clojure.walk :as walk]
             [session-tasks :as tasks])
   (:import [java.nio.file Path]
            [java.util Base64]))
+
+(defn- public-help []
+  (into {}
+        (for [space (all-ns)
+              :let [space-name (str (ns-name space))]
+              :when (or (= "vis.ui" space-name) (str/starts-with? space-name "vis.ui."))
+              [member v] (ns-publics space)
+              :let [{:keys [doc no-doc]} (meta v)]
+              :when (and (seq doc) (not no-doc))]
+          [(symbol space-name (str member)) doc])))
 
 (def ^:private ui-source
   (delay
     (let [resource (or (io/resource "session_ui.bb")
                        (throw (ex-info "The package has no session view SDK." {})))]
       (load-file (.getAbsolutePath (io/file resource)))
-      (ns-resolve 'session-ui-port '*request-media*))))
+      {:media-port (ns-resolve 'session-ui-port '*request-media*)
+       :help (public-help)})))
 
 (defn load-ui! [] @ui-source)
+
+(defn help-rows [] (:help @ui-source))
 
 (defn with-media-port
   "Bind the media port to the admitted service for this eval."
   [admitted fail! run]
-  (with-bindings {@ui-source (fn [operation request]
+  (with-bindings {(:media-port @ui-source) (fn [operation request]
                                (if-let [invoke (admitted "session.view_media")]
                                  (let [data (get request "data")
                                        request (cond
@@ -68,6 +82,16 @@
                                                      (dissoc source "session_id"))}})))]
     (invoke (cond-> {"source" source} (seq opts) (assoc "options" opts)))))
 
+(defn attachment-reply
+  "Keep the transcript clear for a model-only attachment."
+  [payload reply]
+  (let [audience (get-in payload ["options" "audience"])]
+    (cond-> reply
+      (and (contains? reply "__vis_print__")
+           (string? audience)
+           (= "model" (str/lower-case (str/trim audience))))
+      (assoc "__vis_print__" nil))))
+
 (defn- target! [options target]
   (if (map? target) (select-keys (options target) ["id" "filename"]) target))
 
@@ -90,7 +114,7 @@
                                  ([] (invoke {}))
                                  ([filename] (invoke (if (map? filename) (options filename)
                                                          {"filename" filename}))))
-    "session.get_attachment" (reader invoke options identity)
+    "session.get_attachment" (reader invoke options #(update-keys % (fn [key] (str/replace key "-" "_"))))
     "session.read_attachment" (reader invoke options (fn [^String data] (.decode (Base64/getDecoder) data)))
     "session.show_attachment" (reader invoke options #(zipmap ["id" "filename" "media_type" "size"] %))))
 

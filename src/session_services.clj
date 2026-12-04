@@ -64,7 +64,7 @@
 
 (defn- local-rows [tools]
   (let [ids (set (keys @tools))]
-    (cond-> (into (merge local-tools (coordination/help-rows ids))
+    (cond-> (into (merge local-tools (views/help-rows) (coordination/help-rows ids))
                   (map (fn [[member summary]] [(symbol "vis" (name member)) summary]))
                   (tasks/help-rows ids))
       (ids "session.attach") (assoc 'vis.ui/state "Read the current state of an app."))))
@@ -183,7 +183,8 @@
 (defn wrap
   "Wrap a binding without giving its public name any additional authority."
   [id tools mcp invoke request! fail!]
-  (let [call (fn [& args] (decode-result tools request! fail! #(apply invoke args)))
+  (let [decode! (partial decode-result tools request! fail!)
+        call (fn [& args] (decode! #(apply invoke args)))
         admitted (partial admitted tools request! fail!)
         options (partial options fail!)]
     (case id
@@ -214,5 +215,7 @@
                           ([] (apropos nil))
                           ([pattern] (apropos-result (invoke {"facts" (discovery-facts tools mcp) "pattern" (str pattern)}))))
       "session.bash" (tasks/wrap-bash call admitted options path-value fail!)
+      "session.attach" (views/wrap id (fn [payload] (decode! #(views/attachment-reply payload (invoke payload))))
+                                   options fail!)
       (if (views/member id) (views/wrap id call options fail!)
           (coordination/wrap mcp id call fail!)))))

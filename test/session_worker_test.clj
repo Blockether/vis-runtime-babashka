@@ -865,6 +865,21 @@
           (stop! host 7)))))
 
 (defdescribe session-catalog
+  (it "sends the installed view builders and their help to discovery"
+      (with-worker
+        (fn [host]
+          (hello! host)
+          (bind-tools! host 2 file-tools [])
+          (eval! host 3 "(vis/apropos \"^vis.ui.board/issue$\")")
+          (let [frame (next-frame! host)
+                facts (get-in frame [:payload :facts])]
+            (expect (some #{"vis.ui.board/issue"} (:names facts)))
+            (expect (seq (get-in facts [:docs :vis.ui.board/issue])))
+            (expect (not-any? #{"vis.ui/build-fields"} (:names facts)))
+            (host-reply! host {:id 1 :value {:value [] :row_displays []}}))
+          (expect (= [] (get-in (next-frame! host) [:value :value])))
+          (stop! host 4))))
+
   (it "uses current bindings for contracts and help, and keeps discovery display data"
       (with-worker
         (fn [host]
@@ -1075,6 +1090,33 @@
           (exit! host)))))
 
 (defdescribe session-artifacts
+  (it "normalizes the attachment fields from both host wire shapes"
+      (with-worker
+        (fn [host]
+          (hello! host)
+          (bind-tools! host 2 artifact-tools [])
+          (eval! host 3 (str "(mapv (fn [id] (let [row (vis/attachment id)] "
+                             "[(get row \"media_type\") (get row \"is_pending\")])) [\"a\" \"b\"])"))
+          (check-service! host 1 3 "session.get_attachment" {:target "a"}
+                          {:media-type "image/png" :is-pending false})
+          (check-service! host 2 3 "session.get_attachment" {:target "b"}
+                          {:media_type "image/png" :is_pending true})
+          (expect (= [["image/png" false] ["image/png" true]] (get-in (next-frame! host) [:value :value])))
+          (stop! host 4))))
+
+  (it "does not emit the preview for a model-only attachment"
+      (with-worker
+        (fn [host]
+          (hello! host)
+          (bind-tools! host 2 artifact-tools [])
+          (eval! host 3 "(get (vis/attach \"rows.csv\" {:audience \" Model \"}) \"id\")")
+          (check-service! host 1 3 "session.attach" {:source "rows.csv" :options {:audience " Model "}}
+                          {:__vis_print__ "Hidden table" :value {:id "a1" :audience "user"}})
+          (let [[events result] (eval-result! host)]
+            (expect (empty? events))
+            (expect (= "a1" (get-in result [:value :value]))))
+          (stop! host 4))))
+
   (it "uses the attachment services and keeps bytes, rows, and typed errors"
       (with-worker
         (fn [host]

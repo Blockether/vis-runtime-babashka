@@ -38,6 +38,50 @@
             (throw (ex-info "Unexpected gateway status" {:expected status :response response})))
           (:body response)))))
 
+(defn- display-smoke!
+  [handler root sid uri run! outcome]
+  (let [checks
+        [["a stored image is no longer pending in the next block"
+          (fn []
+            (let [calls (atom 0)
+                  code (str "(def smoke-image (vis/attach "
+                            "(.decode (java.util.Base64/getDecoder) "
+                            "\"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a0ioAAAAASUVORK5CYII=\") "
+                            "{:filename \"smoke.png\"}))")]
+              (with-redefs [svar/ask-code! (fn [& _]
+                                             (if (= 1 (swap! calls inc))
+                                               {:stop-reason :tool-calls
+                                                :tool-calls [{:id "smoke-image" :name "bb" :input {"code" code}}]}
+                                               {:stop-reason :end :content "Done"}))]
+                (let [turn (request! handler :post (str uri "/turns") 202 "turn"
+                                     {:request "Store the image."})]
+                  (#'fixture/await-terminal! sid (get turn "turn_id"))))
+              (run! (str "(let [row (vis/attachment smoke-image)] "
+                         "(println (= (get smoke-image \"id\") (get row \"id\")) "
+                         "(pr-str (get row \"is_pending\"))))"))))
+          #(= {"result" "true false" "is_error" false} %)]
+         ["a model-only CSV does not print a table preview"
+          (fn []
+            (spit (fs/file root "preview.csv") "Name,Count\na,1\n")
+            (let [block (run! (str "(vis/attach \"preview.csv\") "
+                                   "(vis/attach \"preview.csv\" {:audience \"model\" :filename \"hidden.csv\"})"))]
+              {:error? (get block "is_error") :stdout (:stdout @outcome)}))
+          (fn [{:keys [error? stdout]}]
+            (and (false? error?) (string? stdout)
+                 (= 1 (count (re-seq #"````vis-table" stdout)))
+                 (not (str/includes? stdout "hidden.csv"))))]
+         ["apropos finds the named board issue builder"
+          #(run! "(prn (mapv :name (vis/apropos \"^vis.ui.board/issue$\")))")
+          #(= {"result" "[\"vis.ui.board/issue\"]" "is_error" false} %)]]
+        failed (reduce (fn [failed [label run-case passes?]]
+                         (let [observed (run-case)]
+                           (if (passes? observed)
+                             (do (check! label true) failed)
+                             (do (println "FAIL:" label (pr-str observed)) (conj failed label)))))
+                       [] checks)]
+    (when (seq failed)
+      (throw (ex-info "Display parity checks failed" {:checks failed})))))
+
 (defn- run-session!
   [handler root runtime-id core outcome started sid-cell]
   (let [created (request! handler :post "/v1/sessions" 201 "session_created"
@@ -105,6 +149,7 @@
                            "(println (:width (vis.ui/picture b)) (vis.ui.picture/type b)))"))]
       (check! "the live media service accepts bytes and probes a picture"
               (= "1 image/png" (get block "result")) [block @outcome]))
+    (display-smoke! handler root sid uri run! outcome)
     (let [source (str ";" (apply str (repeat 1048576 \x)) "\n"
                       "(def big (apply str (repeat 2650000 (char 233)))) (println (count big))")
           block (run! source)
