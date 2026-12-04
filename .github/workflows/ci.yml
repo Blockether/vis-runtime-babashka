@@ -58,7 +58,7 @@ jobs:
           import sys
           from pathlib import Path
 
-          from jsonschema import Draft202012Validator
+          from jsonschema import Draft202012Validator, ValidationError, validators
           from referencing import Registry, Resource
 
           directory = Path(sys.argv[1])
@@ -70,7 +70,12 @@ jobs:
           protocol = schemas["runtime-protocol"]
           for schema in (package, protocol):
               Draft202012Validator.check_schema(schema)
-          Draft202012Validator(package, registry=registry).validate(json.loads(Path(sys.argv[2]).read_text()))
+          def max_bytes(_validator, limit, value, _schema):
+              if isinstance(value, str) and len(value.encode("utf-8")) > limit:
+                  yield ValidationError(f"Use at most {limit} UTF-8 bytes.")
+
+          validator = validators.extend(Draft202012Validator, {"x-vis-max-bytes": max_bytes})
+          validator(package, registry=registry).validate(json.loads(Path(sys.argv[2]).read_text(encoding="utf-8")))
           frames = Path(sys.argv[3]).read_text().splitlines()
           assert frames, "No session frames to validate."
           for line in frames:

@@ -52,7 +52,7 @@ their interpreters and validates the built descriptor against the Vis schema at
 
 ## Layout
 
-- `vis-runtime.json` names the runtime commands and its supported roles.
+- `vis-runtime.json` defines the runtime commands, roles, tool description, and prompts.
 - `src/` holds the runtime sources. `generated/` holds the generated sources. Do
   not edit files in `generated/`. `build-package` copies only the shipped files
   to the package root and the prompt files to `session/`.

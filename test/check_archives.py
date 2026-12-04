@@ -33,7 +33,6 @@ FILES = {
     },
     "extension_ui.bb": "generated/extension_ui.bb",
     "session_ui.bb": "generated/session_ui.bb",
-    **{f"session/{name}.txt": f"session/{name}.txt" for name in ("core", "capabilities", "tool")},
 }
 
 

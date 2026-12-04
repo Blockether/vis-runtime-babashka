@@ -50,11 +50,7 @@ for source in "${session_sources[@]}"; do
   cp "$root/src/$source" "$scratch/package/"
 done
 cp "$root/generated/session_ui.bb" "$scratch/package/"
-mkdir "$scratch/package/session"
-for text in core capabilities tool; do
-  cp "$root/session/$text.txt" "$scratch/package/session/"
-done
-files+=("${session_sources[@]}" session_ui.bb session/{core,capabilities,tool}.txt)
+files+=("${session_sources[@]}" session_ui.bb)
 if (( archive )); then
   COPYFILE_DISABLE=1 tar -C "$scratch/package" -czf "$output" "${files[@]}"
 else

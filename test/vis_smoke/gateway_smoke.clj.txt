@@ -280,7 +280,7 @@
           (try
             (#'activation/load-boot-catalog!)
             (let [handler (ring/ring-handler (#'server/router "test" []))
-                  core (slurp (fs/file install (get-in descriptor ["session" "prompts" "core"])))]
+                  core (get-in descriptor ["session" "prompts" "core"])]
               (run-session! handler root runtime-id core outcome started sid)
               (migration-smoke! handler root runtime-id))
             (finally (when @sid (loop/close! @sid))))))
