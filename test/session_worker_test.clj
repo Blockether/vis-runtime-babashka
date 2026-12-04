@@ -30,7 +30,8 @@
                (or (System/getenv "VIS_SESSION_TEST_PACKAGE") (str (fs/absolutize "src")))
                (str (fs/parent exe)))
         file (case role :legacy "worker.clj" :extension "extension_worker.clj" :session "session_worker.clj")
-        argv [exe "--config" (str root "/bb.edn") "--classpath" root (str root "/" file) path]]
+        argv [exe "--config" (str root "/bb.edn") "--classpath" (if (or (not= role :session) (System/getenv "VIS_SESSION_TEST_PACKAGE")) root
+                                                                    (str root ":" (fs/absolutize "generated"))) (str root "/" file) path]]
     (try (with-open [server (ServerSocketChannel/open StandardProtocolFamily/UNIX)]
            (.bind server (UnixDomainSocketAddress/of path))
            (let [worker (process/process (cond-> argv (= role :legacy) (conj "fixture"))
@@ -698,20 +699,24 @@
           (expect (= "entry_limit" (get-in (state-request! host {:id 9 :op "capture"}) [:error :code])))
           (stop! host 10)))))
 
-(def ^:private file-tools
+(defn- service-rows [rows]
   (mapv (fn [[id required optional summary]]
           {:tool (str "session." id)
            :summary summary
            :contract {:parameters (into (mapv #(hash-map :name % :required true) required)
                                         (map #(hash-map :name % :required false)) optional)}})
-        [["ls" [] ["paths" "options"] "List paths."]
-         ["grep" [] ["query" "paths" "include" "exclude" "is_regex" "context" "limit" "offset"
-                     "is_hidden" "is_ignored" "is_files_only"] "Find files or lines."]
-         ["show" ["path"] ["start" "end" "limit"] "Read lines."]
-         ["edit" ["path" "old"] ["new"] "Replace text."]
-         ["page" ["request"] [] "Read an admitted page."]
-         ["doc" ["facts" "target"] ["live"] "Read help."]
-         ["apropos" ["facts" "pattern"] [] "Find help."]]))
+        rows))
+
+(def ^:private file-tools
+  (service-rows
+   [["ls" [] ["paths" "options"] "List paths."]
+    ["grep" [] ["query" "paths" "include" "exclude" "is_regex" "context" "limit" "offset"
+                "is_hidden" "is_ignored" "is_files_only"] "Find files or lines."]
+    ["show" ["path"] ["start" "end" "limit"] "Read lines."]
+    ["edit" ["path" "old"] ["new"] "Replace text."]
+    ["page" ["request"] [] "Read an admitted page."]
+    ["doc" ["facts" "target"] ["live"] "Read help."]
+    ["apropos" ["facts" "pattern"] [] "Find help."]]))
 
 (defn- service-call [id block service payload]
   {:id id :op "host_call" :call (str "block-" block) :service service :payload payload})
@@ -870,3 +875,209 @@
                           found)))]
         (expect (= (mapv str all-names) (edn/read-string legacy)))
         (expect (= (remove (set waiting-for-host) (edn/read-string legacy)) current)))))
+
+(def ^:private artifact-tools
+  (service-rows
+   [["attach" ["source"] ["options"] "Attach a file or open an app."]
+    ["list_attachments" [] ["filename"] "List attachments."]
+    ["get_attachment" ["target"] ["version"] "Get an attachment."]
+    ["read_attachment" ["target"] ["version"] "Read attachment bytes."]
+    ["show_attachment" ["target"] ["version"] "Show an attachment."]]))
+
+(def ^:private shell-tools
+  (service-rows
+   [["bash" ["options"] [] "Start a shell."]
+    ["shell_operation" ["handle" "operation" "options"] [] "Operate on a shell."]
+    ["shell_wait" ["handles" "timeout"] [] "Wait for the first shell."]]))
+
+(defn- shell-ref [name] {:id (str "task-" name) :token (str "generation-" name)})
+
+(defn- shell-start! [host id block name options]
+  (check-service! host id block "session.bash" {:options options}
+                  (assoc (shell-ref name) :name name
+                         :snapshot {:status "running" :out ""} :display "shell: running")))
+
+(defn- shell-operation! [host id block name operation options reply]
+  (check-service! host id block "session.shell_operation"
+                  {:handle (shell-ref name) :operation operation :options options} reply))
+
+(defn- shell-wait! [host id block names seconds reply]
+  (check-service! host id block "session.shell_wait"
+                  {:handles (mapv shell-ref names) :timeout seconds} reply))
+
+(defn- shell-outcome [snapshot]
+  {:done [0] :pending [] :finished [{:snapshot snapshot :display (str "shell: " (:status snapshot))}]})
+
+(defdescribe session-tasks
+  (it "adapts shell lifecycle, results and partial log pages"
+      (with-worker
+        (fn [host]
+          (hello! host)
+          (bind-tools! host 2 (into shell-tools (filter #(= "session.page" (:tool %)) file-tools)) [])
+          (eval! host 3 (str "(def a (vis/bash \"printf hello\" {:id \"alpha\" :stdin \"tty\"})) "
+                             "(def b (vis/bash {:op \"attach\" :id \"beta\"})) "
+                             "(let [s (vis/snapshot a) send (vis/send a {:text \"yes\" :is-enter true}) "
+                             "page (vis/logs a {:offset 0 :lines 1}) tail (vis/next-page page) "
+                             "win (vis/logs a {:max-pages 2}) "
+                             "first (vis/wait-first [a b] 250) waited (vis/wait a 0) value (vis/result a) "
+                             "cancel (vis/cancel b) status (vis/wait b 10)] "
+                             "[(:vis/task (meta a)) (get-in a [\"__vis_shell_task__\" \"name\"]) "
+                             "(get s \"status\") (:vis/display (meta s)) send (str page) (:next-offset page) "
+                             "(get page \"out\") (str tail) win (= [a] (:done first)) (= [b] (:pending first)) "
+                             "(get waited \"state\") (get value \"exit\") cancel (get status \"state\")])"))
+          (shell-start! host 1 3 "alpha" {:command "printf hello" :id "alpha" :stdin "tty"})
+          (shell-start! host 2 3 "beta" {:op "attach" :id "beta"})
+          (shell-operation! host 3 3 "alpha" "snapshot" {} {:snapshot {:status "running"} :display "still running"})
+          (shell-operation! host 4 3 "alpha" "send" {:text "yes" :is_enter true} nil)
+          (shell-operation! host 5 3 "alpha" "logs" {:offset 0 :lines 1}
+                            (page-reply "hello\n" 6 "log-cursor" {:out "hello\n"}))
+          (check-service! host 6 3 "session.page" {:request {:door "page_next" :token "log-cursor"}}
+                          (page-reply "world\n" nil "log-end" {:out "world\n"}))
+          (shell-operation! host 7 3 "alpha" "logs" {:max_pages 2} "hello\nworld\n")
+          (let [final {:status "exited" :exit 7 :out "hello"}]
+            (shell-wait! host 8 3 ["alpha" "beta"] 0.25 (assoc (shell-outcome final) :pending [1]))
+            (shell-wait! host 9 3 ["alpha"] 0.0 (shell-outcome final))
+            (shell-wait! host 10 3 ["alpha"] 1.0 (shell-outcome final)))
+          (shell-operation! host 11 3 "beta" "cancel" {} true)
+          (shell-wait! host 12 3 ["beta"] 0.01 (shell-outcome {:status "stopped" :exit 143}))
+          (expect (= [true "alpha" "running" "still running" nil "hello\n" 6 "hello\n" "world\n"
+                      "hello\nworld\n" true true "done" 7 true "cancelled"]
+                     (get-in (next-frame! host) [:value :value])))
+          (let [state (capture! host 4)]
+            (expect (= {"a" "not_serializable", "b" "not_serializable"} (update-keys (:omissions state) name))))
+          (stop! host 5))))
+
+  (it "keeps failures and pending results distinct and rejects replaced bindings"
+      (with-worker
+        (fn [host]
+          (hello! host)
+          (bind-tools! host 2 shell-tools [])
+          (eval! host 3 "(def sh (vis/bash \"sleep 1\")) nil")
+          (shell-start! host 1 3 "sh" {:command "sleep 1"})
+          (expect (true? (get-in (next-frame! host) [:value :settled])))
+          (eval! host 4 "(vis/wait sh 0)")
+          (shell-wait! host 2 4 ["sh"] 0.0 {:done [] :pending [0] :finished []})
+          (expect (= {:state "running"} (get-in (next-frame! host) [:value :value])))
+          (eval! host 5 "(vis/result sh 5)")
+          (shell-wait! host 3 5 ["sh"] 0.005 (shell-outcome {:status "failed" :note "The log file failed."}))
+          (expect (= {:code "task_failed" :message "The log file failed."}
+                     (get-in (next-frame! host) [:value :error])))
+          (bind-tools! host 6 shell-tools (mapv :tool shell-tools))
+          (eval! host 7 "(vis/snapshot sh)")
+          (expect (= "stale_binding" (get-in (next-frame! host) [:value :error :code])))
+          (stop! host 8))))
+
+  (it "drains an outstanding shell wait on cancellation"
+      (with-worker
+        (fn [host]
+          (hello! host)
+          (bind-tools! host 2 shell-tools [])
+          (eval! host 3 "(let [sh (vis/bash \"sleep 1\")] (vis/wait sh 1000))")
+          (shell-start! host 1 3 "sh" {:command "sleep 1"})
+          (expect (= (service-call 2 3 "session.shell_wait" {:handles [(shell-ref "sh")] :timeout 1.0})
+                     (next-frame! host)))
+          (request! host {:id 4 :op "cancel" :call "block-3"})
+          (expect (= {:id 4 :value nil} (next-frame! host)))
+          (let [reply (next-frame! host)]
+            (expect (= [3 false "cancelled"] [(:id reply) (get-in reply [:value :settled])
+                                              (get-in reply [:value :error :code])])))
+          (expect (nil? (next-frame! host)))
+          (exit! host))))
+
+  (it "keeps the eval deadline while the host has not finished a shell wait"
+      (with-worker
+        (fn [host]
+          (hello! host)
+          (bind-tools! host 2 shell-tools [])
+          (eval! host 3 "(let [sh (vis/bash \"sleep 1\")] (vis/result sh 60000))" {:timeout_ms 350})
+          (shell-start! host 1 3 "sh" {:command "sleep 1"})
+          (expect (= (service-call 2 3 "session.shell_wait" {:handles [(shell-ref "sh")] :timeout 60.0})
+                     (next-frame! host)))
+          (let [reply (next-frame! host)]
+            (expect (= [3 false "timeout"] [(:id reply) (get-in reply [:value :settled])
+                                            (get-in reply [:value :error :code])])))
+          (expect (nil? (next-frame! host)))
+          (exit! host)))))
+
+(defdescribe session-artifacts
+  (it "uses the attachment services and keeps bytes, rows, and typed errors"
+      (with-worker
+        (fn [host]
+          (hello! host)
+          (bind-tools! host 2 artifact-tools [])
+          (let [row {:id "a1" :filename "sample.png" :media_type "image/png" :size 3 :version 1}]
+            (eval! host 3 (str "(let [a (vis/attach (byte-array [1 2 3]) {:filename \"sample.png\" :media-type \"image/png\"}) "
+                               "listed (vis/attachments \"sample.png\") known (vis/attachment a {:version 1}) "
+                               "data (vis/read-attachment \"a1\" 1) shown (vis/show-attachment a)] "
+                               "[(get a \"id\") (= [a] listed) (= a known) (vec data) (get shown \"size\")])"))
+            (check-service! host 1 3 "session.attach" {:source {:base64 "AQID"} :options {:filename "sample.png" :media_type "image/png"}}
+                            {:__vis_print__ nil :value row})
+            (check-service! host 2 3 "session.list_attachments" {:filename "sample.png"} [row])
+            (check-service! host 3 3 "session.get_attachment" {:target {:id "a1" :filename "sample.png"} :version 1} row)
+            (check-service! host 4 3 "session.read_attachment" {:target "a1" :version 1} "AQID")
+            (check-service! host 5 3 "session.show_attachment" {:target {:id "a1" :filename "sample.png"}}
+                            ["a1" "sample.png" "image/png" 3])
+            (expect (= ["a1" true true [1 2 3] 3] (get-in (next-frame! host) [:value :value])))
+            (eval! host 4 "(try (vis/read-attachment \"a1\" \"bad\") (catch clojure.lang.ExceptionInfo e (:file/error-type (ex-data e))))")
+            (check-service! host 6 4 "session.read_attachment" {:target "a1" :version "bad"}
+                            {:__vis_file_error__ {:kind "ValueError" :message "The version must be an integer."}})
+            (expect (= "ValueError" (get-in (next-frame! host) [:value :value]))))
+          (stop! host 5))))
+
+  (it "builds and attaches an app, reopens state and refuses unbound media"
+      (with-worker
+        (fn [host]
+          (hello! host)
+          (bind-tools! host 2 artifact-tools [])
+          (let [node {:id "p" :type "paragraph" :text "Text"}
+                view {:title "Fixture" :placement "attachment" :nodes [node]}
+                row {:view_id "app1" :view {:seq 0}}]
+            (eval! host 3 (str "(let [p (vis.ui/paragraph \"p\" \"Text\") app (vis/attach (vis.ui/app \"Fixture\" p)) "
+                               "state (vis.ui/state app) same (vis/attach app) "
+                               "media (try (vis.ui.picture/type [1 2]) (catch clojure.lang.ExceptionInfo e (:code (ex-data e))))] "
+                               "[p (= app state same) media])"))
+            (check-service! host 1 3 "session.attach" {:source {:app {:op "open" :view view}}} {:__vis_print__ nil :value row})
+            (doseq [id [2 3]]
+              (check-service! host id 3 "session.attach" {:source {:app {:op "state" :view_id "app1"}}}
+                              {:__vis_print__ nil :value row}))
+            (let [result (get-in (next-frame! host) [:value :value])]
+              (expect (= [node true "unavailable"] result))
+              (record! "view/component" (first result))))
+          (stop! host 4))))
+
+  (it "refuses each media operation and does not send an unbound host call"
+      (with-worker
+        (fn [host]
+          (hello! host)
+          (let [waiting-for-media '[(vis.ui/picture "https://example.org/a.png")
+                                    (vis.ui/image "img" "/a.png" "Picture")
+                                    (vis.ui/media "clip" "/a.mp3" "Sound")
+                                    (vis.ui.canvas/picture "/a.png" "Picture")
+                                    (vis.ui.picture/type [1 2])]
+                script (str "[" (str/join " " (map (fn [call]
+                                                     (str "(try " (pr-str call) " (catch clojure.lang.ExceptionInfo e (:code (ex-data e))))"))
+                                                   waiting-for-media)) "]")]
+            (expect (= (vec (repeat (count waiting-for-media) "unavailable")) (guest-block! host 2 script))))
+          (stop! host 3))))
+
+  (it "keeps the legacy public names except operations that need a host service"
+      (let [all-names '[vis/bash vis/snapshot vis/send vis/logs vis/cancel vis/wait vis/wait-first vis/result
+                        vis/attach vis/attachments vis/attachment vis/read-attachment vis/show-attachment
+                        vis.ui/state vis.ui/events vis.ui/changed vis.ui/patch vis.ui/close]
+            waiting-for-host #{"vis.ui/events" "vis.ui/changed" "vis.ui/patch" "vis.ui/close"}
+            probe (str "(into [] (comp (filter #(ns-resolve (symbol (namespace %)) (symbol (name %)))) (map str)) '" all-names ")")
+            legacy (with-peer :legacy
+                     (fn [host]
+                       (legacy-hello! host)
+                       (legacy-request! host 3 "bind_tools"
+                                        {:tools (mapv #(hash-map :name (str %) :id (str %)) all-names) :remove []})
+                       (edn/read-string (get (legacy-request! host 4 "run_block" (str "(prn " probe ")")) :stdout))))
+            current (with-worker
+                      (fn [host]
+                        (hello! host)
+                        (bind-tools! host 2 (into shell-tools artifact-tools) [])
+                        (let [found (guest-block! host 3 probe)]
+                          (stop! host 4)
+                          found)))]
+        (expect (= (mapv str all-names) legacy))
+        (expect (= (remove waiting-for-host legacy) current)))))

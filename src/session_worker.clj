@@ -5,6 +5,7 @@
             [session-eval :as guest]
             [session-sdk :as sdk]
             [session-services :as services]
+            [session-views :as views]
             [vis])
   (:import [java.io BufferedInputStream BufferedReader ByteArrayOutputStream IOException OutputStream OutputStreamWriter StringReader]
            [java.net UnixDomainSocketAddress]
@@ -261,8 +262,10 @@
       (binding [*out* out *err* out *in* (BufferedReader. (StringReader. "")) *ns* guest
                 *block-id* id vis/session session vis/roots roots
                 vis/*definitions* (partial guest/definitions guest history (excluded-names peer))]
-        (let [result (try {:value (guest/read-block guest source
-                                                    #(let [value (guest/eval-form guest history %)] (.flush out) value))}
+        (let [result (try {:value (views/with-media-port
+                                    sdk/fail!
+                                    (fn [] (guest/read-block guest source
+                                                             #(let [value (guest/eval-form guest history %)] (.flush out) value))))}
                           (catch Throwable e {:error (guest-error "eval_error" e)}))]
           (if (:error result)
             result
@@ -466,7 +469,7 @@
       (binding [*ns* guest]
         (refer 'clojure.core)
         (alias 'vis 'vis))
-      (services/install-catalog! (:tools peer))
+      (services/install-sdk! (:tools peer) #(host-call! peer %1 %2 %3) sdk/fail!)
       (.start writer)
       (try (loop [last-id 0]
              (when-let [frame (read-frame! in @(:frame-limit peer))]

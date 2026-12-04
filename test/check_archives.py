@@ -34,6 +34,8 @@ PREVIEW = {
             "session_sdk.clj",
             "session_checkpoint.clj",
             "session_services.clj",
+            "session_tasks.clj",
+            "session_views.clj",
         )
     },
     "session_ui.bb": "generated/session_ui.bb",

@@ -78,7 +78,10 @@ jobs:
           assert frames, "No session frames to validate."
           for line in frames:
               definition, frame = json.loads(line)
-              ref = {"$ref": f"{protocol['$id']}#/$defs/{definition}"}
+              document, separator, rule = definition.partition("/")
+              if not separator:
+                  document, rule = "runtime-protocol", definition
+              ref = {"$ref": f"{schemas[document]['$id']}#/$defs/{rule}"}
               Draft202012Validator(ref, registry=registry).validate(frame)
           view = {"$ref": f"{schemas['view']['$id']}#/$defs/component"}
           Draft202012Validator(view, registry=registry).validate(json.loads(Path(sys.argv[4]).read_text()))

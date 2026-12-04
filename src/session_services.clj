@@ -1,6 +1,8 @@
 (ns session-services
   "Project admitted file services and the tool catalog into the guest SDK."
   (:require [clojure.string :as str]
+            [session-tasks :as tasks]
+            [session-views :as views]
             [vis])
   (:import [java.nio.file Path]))
 
@@ -15,8 +17,12 @@
 (defn public-target
   "Return the legacy name of a projected service."
   [id]
-  (when (contains? signatures id)
-    ['vis (symbol (subs id (count "session.")))]))
+  (cond
+    (contains? signatures id) ['vis (symbol (subs id (count "session.")))]
+    (= "session.bash" id) ['vis 'bash]
+    (views/member id) ['vis (views/member id)]
+    (= "session.shell_operation" id) ['session '_shell-operation]
+    (= "session.shell_wait" id) ['session '_shell-wait]))
 
 (def ^:private local-tools
   {'vis/all "Read one text window from a page."
@@ -47,14 +53,22 @@
         (get rows (symbol "vis" target))
         (some (fn [[_ row]] (when (= target (:id row)) row)) rows))))
 
+(defn- local-rows [tools]
+  (let [ids (set (keys @tools))]
+    (cond-> (into local-tools
+                  (map (fn [[member summary]] [(symbol "vis" (name member)) summary]))
+                  (tasks/help-rows ids))
+      (ids "session.attach") (assoc 'vis.ui/state "Read the current state of an app."))))
+
 (defn install-catalog!
   "Install the local catalog. Its data comes from the current binding table."
   [tools]
-  (intern 'vis 'tools (fn [] (vec (sort (into (set (keys local-tools)) (keys (public-rows tools)))))))
+  (intern 'vis 'tools (fn [] (vec (sort (into (set (keys (local-rows tools))) (keys (public-rows tools)))))))
   (intern 'vis 'contract (fn [target] (:contract (catalog-row (public-rows tools) target)))))
 
 (defn- discovery-facts [tools]
-  (let [rows (public-rows tools)]
+  (let [rows (public-rows tools)
+        local-tools (local-rows tools)]
     {"names" (mapv str (sort (into (set (keys local-tools)) (keys rows))))
      "docs" (into (update-keys local-tools str)
                   (map (fn [[nm {:keys [summary contract]}]]
@@ -106,6 +120,35 @@
 
 (defn- option-key [k] (str/replace (if (keyword? k) (name k) (str k)) "-" "_"))
 
+(defn- options [fail! opts]
+  (when-not (or (nil? opts) (map? opts))
+    (fail! "TypeError" "Give an options map."))
+  (reduce-kv (fn [out key value]
+               (let [key (option-key key)]
+                 (when (contains? out key) (fail! "TypeError" "Give each option once."))
+                 (assoc out key value))) {} (or opts {})))
+
+(defn- decode-result [tools request! fail! value!]
+  (let [page-token (get-in @tools ["session.page" :token])]
+    (decode (fn [request]
+              (when-not page-token (fail! "tool_not_bound" "The page service is not bound."))
+              (request! "session.page" page-token (constantly {"request" request})))
+            (value!))))
+
+(defn- admitted [tools request! fail! id]
+  (when-let [token (get-in @tools [id :token])]
+    (with-meta (fn [payload]
+                 (decode-result tools request! fail! #(request! id token (constantly payload))))
+      {:session-tasks/token token})))
+
+(defn install-sdk!
+  "Load local builders and install their host-facing operations."
+  [tools request! fail!]
+  (views/load-ui!)
+  (tasks/install! (partial options fail!) fail!)
+  (views/install-state! (partial admitted tools request! fail!) (partial options fail!) fail!)
+  (install-catalog! tools))
+
 (def ^:private grep-aliases
   {"path" "paths" "dir" "paths" "dirs" "paths"
    "max_results" "limit" "max_count" "limit" "max_matches" "limit"
@@ -123,12 +166,9 @@
 (defn wrap
   "Wrap a binding without giving its public name any additional authority."
   [id tools invoke request! fail!]
-  (letfn [(call [& args]
-            (let [page-token (get-in @tools ["session.page" :token])]
-              (decode (fn [request]
-                        (when-not page-token (fail! "tool_not_bound" "The page service is not bound."))
-                        (request! "session.page" page-token (constantly {"request" request})))
-                      (apply invoke args))))]
+  (let [call (fn [& args] (decode-result tools request! fail! #(apply invoke args)))
+        admitted (partial admitted tools request! fail!)
+        options (partial options fail!)]
     (case id
       "session.ls" (fn ([] (call))
                      ([paths] (call {"paths" (path-value paths)}))
@@ -150,4 +190,5 @@
       "session.apropos" (fn apropos
                           ([] (apropos nil))
                           ([pattern] (apropos-result (invoke {"facts" (discovery-facts tools) "pattern" (str pattern)}))))
-      invoke)))
+      "session.bash" (tasks/wrap-bash call admitted options path-value fail!)
+      (if (views/member id) (views/wrap id call options fail!) invoke))))
