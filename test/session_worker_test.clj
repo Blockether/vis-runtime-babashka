@@ -26,7 +26,9 @@
   (let [dir (fs/create-temp-dir {:dir "/tmp" :prefix "vis-bb-"})
         path (str (fs/path dir "s"))
         exe (-> (ProcessHandle/current) .info .command (.orElse nil) fs/absolutize str)
-        root (if legacy? (str (fs/parent exe)) (str (fs/absolutize "src")))
+        root (if legacy?
+               (str (fs/parent exe))
+               (or (System/getenv "VIS_SESSION_TEST_PACKAGE") (str (fs/absolutize "src"))))
         file (if legacy? "worker.clj" "session_worker.clj")
         argv [exe "--config" (str root "/bb.edn") "--classpath" root (str root "/" file) path]]
     (try (with-open [server (ServerSocketChannel/open StandardProtocolFamily/UNIX)]
@@ -340,10 +342,12 @@
           (eval! host 2 "(print \"before\") (binding [*out* *err*] (print \" error\")) (throw (Exception. \"failure\"))")
           (let [[events reply] (eval-result! host)]
             (expect (= "before error" (apply str (map :data events))))
-            (expect (= {:id 2 :value {:stdout "before error" :settled true
+            (expect (= {:id 2 :value {:stdout "before error" :settled false
                                       :error {:code "eval_error" :message "failure"}}} reply)))
           (eval! host 3 "#=(+ 1 2)")
-          (expect (= "eval_error" (get-in (next-frame! host) [:value :error :code])))
+          (let [{:keys [error settled]} (:value (next-frame! host))]
+            (expect (= "eval_error" (:code error)))
+            (expect (false? settled)))
           (eval! host 4 "(+ 20 22)")
           (expect (= {:id 4 :value {:stdout "" :settled true :value 42}} (next-frame! host)))
           (stop! host 5))))

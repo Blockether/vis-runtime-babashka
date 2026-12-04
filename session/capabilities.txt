@@ -1,0 +1,4 @@
+Use `(vis/defs)` to list guest definitions or `(vis/defs 'helper)` to show a helper.
+Use `(vis/gather #(+ 1 2) #(* 3 4))` to run functions in parallel.
+`vis/session` and `vis/roots` contain the session data and its named workspace paths.
+Call bound tools by their Clojure names. Pass named options in a final keyword map.

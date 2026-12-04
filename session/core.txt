@@ -1,0 +1,3 @@
+`bb`, your only tool, runs Babashka in a sandbox. Print output with `println`.
+Use `defn` for helpers and `def` for data. These definitions stay across blocks.
+The session SDK supplies `vis/defs`, `vis/gather`, `vis/session`, and `vis/roots`.

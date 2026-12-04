@@ -239,7 +239,9 @@
 (defn- finish-eval!
   [{:keys [active closing] :as peer} {:keys [id output interrupted]} result]
   (flush-output! peer @active)
-  (let [value (if interrupted {:error (:error interrupted) :settled false} (assoc result :settled true))
+  (let [value (if interrupted
+                {:error (:error interrupted) :settled false}
+                (assoc result :settled (not (contains? result :error))))
         value (assoc value :stdout (String. ^bytes (:raw output) (int 0) (int @(:end output)) StandardCharsets/UTF_8))]
     (reset! active nil)
     (drain! peer (fault "no_active_block" "The block has ended."))

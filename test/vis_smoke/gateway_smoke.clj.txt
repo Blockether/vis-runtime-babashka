@@ -1,0 +1,150 @@
+(ns gateway-smoke
+  (:require [babashka.fs :as fs]
+            [clojure.java.io :as io]
+            [clojure.string :as str]
+            [com.blockether.svar.core :as svar]
+            [com.blockether.vis.contract.wire :as wire]
+            [com.blockether.vis.internal.config.core :as config]
+            [com.blockether.vis.internal.gateway.session-runtime-package-test :as fixture]
+            [com.blockether.vis.internal.gateway.server :as server]
+            [com.blockether.vis.internal.gateway.state :as state]
+            [com.blockether.vis.internal.gateway.wiring :as wiring]
+            [com.blockether.vis.internal.loop :as loop]
+            [com.blockether.vis.internal.loop.router :as loop-router]
+            [com.blockether.vis.internal.paths :as paths]
+            [com.blockether.vis.internal.persistance.core :as persistence]
+            [com.blockether.vis.internal.persistance.sqlite.core :as sqlite]
+            [com.blockether.vis.internal.runtime.activation :as activation]
+            [com.blockether.vis.internal.runtime.packages :as packages]
+            [com.blockether.vis.internal.runtime.process :as process]
+            [com.blockether.vis.internal.session.runtime :as runtime]
+            [reitit.ring :as ring]))
+
+(set! *warn-on-reflection* true)
+
+(defn- check!
+  [label ok & [data]]
+  (when-not ok (throw (ex-info label {:observed data})))
+  (println "PASS:" label))
+
+(defn- request!
+  [handler method uri status schema & [body]]
+  (let [response (#'fixture/call handler method uri body)]
+    (if schema
+      (#'fixture/response! status schema response)
+      (do (when-not (= status (:status response))
+            (throw (ex-info "Unexpected gateway status" {:expected status :response response})))
+          (:body response)))))
+
+(defn- run-session!
+  [handler root runtime-id core outcome started sid-cell]
+  (let [created (request! handler :post "/v1/sessions" 201 "session_created"
+                          {:root root :runtime_id runtime-id})
+        sid (get created "id")
+        _ (reset! sid-cell sid)
+        uri (str "/v1/sessions/" sid)
+        run! #(request! handler :post (str uri "/run") 200 "session_block" {:code %})
+        context #(runtime/context-if-built (loop/live-env-for sid))
+        live-process #(:process (context))
+        audit (request! handler :get (str uri "/prompt") 200 nil)
+        parts (mapcat #(get % "parts") (get audit "messages"))
+        common (filter #(= "Common rules" (get % "label")) parts)
+        rules (filter #(= "Runtime rules" (get % "label")) parts)]
+    (check! "audit has one common part owned by Vis"
+            (= ["vis"] (mapv #(get % "owner") common)) common)
+    (check! "audit uses the package core under the runtime owner"
+            (= [[(str "runtime:" runtime-id) core]] (mapv #(mapv % ["owner" "content"]) rules)) rules)
+    (let [block (run! "(println \"preview stdout\") (+ 19 23)")]
+      (check! "generic worker completes hello" (contains? (:capabilities (context)) "session_context"))
+      (check! "gateway receives stdout and the generic adapter receives a value"
+              (and (= {"result" "preview stdout" "is_error" false} block)
+                   (= {:stdout "preview stdout\n" :value 42 :settled true}
+                      (select-keys @outcome [:stdout :value :settled]))) [block @outcome]))
+    (let [before (live-process)
+          saved (run! "(def saved 41) (defn answer [] (inc saved))")]
+      (check! "definitions stay across blocks"
+              (and (false? (get saved "is_error"))
+                   (= "42" (get (run! "(println (answer))") "result"))))
+      (request! handler :post (str uri "/release") 204 nil)
+      (check! "a fresh worker restores saved helper and data"
+              (and (= "42" (get (run! "(println (answer))") "result"))
+                   (not (identical? before (live-process))))))
+    (let [before (live-process)
+          block (run! "(def saved 100) (println \"partial output\") (throw (Exception. \"preview fault\"))")
+          message (get block "result")]
+      (check! "fault keeps partial output and discards the worker"
+              (and (true? (get block "is_error"))
+                   (str/includes? message "partial output")
+                   (str/includes? message "preview fault")
+                   (str/includes? message "discarded the changes")
+                   (nil? (context))) block)
+      (check! "restart restores the state before the failed block"
+              (and (= "42" (get (run! "(println (answer))") "result"))
+                   (not (identical? before (live-process))))))
+    (with-redefs [svar/ask-code! (fn [& _]
+                                   {:stop-reason :tool-calls
+                                    :tool-calls [{:id "smoke-cancel"
+                                                  :name "bb"
+                                                  :input {"code" (str "(def saved 500) "
+                                                                      "(println \"before cancel\") "
+                                                                      "(Thread/sleep 60000)")}}]})]
+      (let [before (live-process)
+            submitted (request! handler :post (str uri "/turns") 202 "turn"
+                                {:request "Cancel the long test block."})
+            tid (get submitted "turn_id")]
+        (check! "long block emits output before cancel"
+                (deref started 30000 false)
+                (mapv #(get % "type") (state/events-since sid 0)))
+        (check! "gateway accepts cancel after guest output"
+                (= 202 (:status (#'fixture/call handler :post (str uri "/turns/" tid "/cancel")))))
+        (let [terminal (#'fixture/await-terminal! sid tid)]
+          (check! "long block was cancelled" (= "turn.cancelled" (get terminal "type")) terminal))
+        (check! "cancel retires the worker and keeps the previous state"
+                (and (= "42" (get (run! "(println (answer))") "result"))
+                     (not (identical? before (live-process)))))))))
+
+(defn- smoke!
+  []
+  (let [home (fs/create-temp-dir {:prefix "vis-preview-"})
+        source (System/getenv "VIS_SMOKE_PACKAGE")
+        descriptor (wire/parse-json (slurp (io/file source "vis-runtime.json")))
+        runtime-id "babashka-session-preview"
+        install (fs/path home "runtimes" runtime-id (get descriptor "version"))
+        root (str (fs/create-dir (fs/path home "workspace")))
+        store (sqlite/db-open! (str (fs/path home "test.db")))
+        router (svar/make-router [{:id :lmstudio :api-key "test" :base-url "http://127.0.0.1:1234/v1"
+                                   :models [{:name "fixture"}]}])
+        sid (atom nil)
+        outcome (atom nil)
+        started (promise)
+        eval-block @#'process/eval-block!]
+    (try
+      (fs/create-dirs (fs/parent install))
+      (fs/copy-tree source install {:copy-attributes true})
+      ;; Use the generic registry path; the pinned gateway still has a bridge for the production ID.
+      (spit (fs/file install "vis-runtime.json") (wire/json-str (assoc descriptor "id" runtime-id)))
+      (wiring/install!)
+      (with-redefs-fn {#'paths/vis-home (constantly (str home))
+                       #'config/resolve-db-spec (constantly {:backend :sqlite :datasource (:datasource store)})
+                       #'persistence/db-shared-connection! (constantly store)
+                       #'loop-router/get-router (constantly router)
+                       #'activation/*boot-view* (atom nil)
+                       #'runtime/*adapters* (atom {})
+                       #'packages/*registry* (atom {})
+                       #'process/eval-block! (fn [environment source {:keys [output-fn] :as options}]
+                                               (let [observe! (fn [event]
+                                                                (when (str/includes? (get event "data" "") "before cancel")
+                                                                  (deliver started true))
+                                                                (when output-fn (output-fn event)))]
+                                                 (reset! outcome (eval-block environment source
+                                                                             (assoc options :output-fn observe!)))))}
+        (fn []
+          (try
+            (#'activation/load-boot-catalog!)
+            (let [handler (ring/ring-handler (#'server/router "test" []))
+                  core (slurp (fs/file install (get-in descriptor ["session" "prompts" "core"])))]
+              (run-session! handler root runtime-id core outcome started sid))
+            (finally (when @sid (loop/close! @sid))))))
+      (finally (sqlite/db-close! store) (fs/delete-tree home)))))
+
+(try (smoke!) (finally (shutdown-agents)))

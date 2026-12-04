@@ -22,6 +22,23 @@ interpreter and its license, checks both against `release.lock`, and puts them
 in the package. The package root has `vis-runtime.json` and `bb`. On Windows,
 the executable name is `bb.exe`.
 
+## Preview the session worker
+
+On Linux or macOS, use `./build-package --session-preview PLATFORM OUTPUT`.
+Add `--archive` for an archive. The preview has its own version and adds the
+session worker and its prompt files. It does not change the default package.
+Do not install the preview on Windows. The preview does not supply a Windows
+session command.
+
+The runtime owns the policy for block errors. An ordinary guest read or eval
+error keeps the error and any output and reports `settled: false`. The gateway
+discards changes from that block, starts a new worker on the next block, and
+restores the last saved state.
+
+To test the preview with a local Vis JVM checkout, prepare that checkout at
+`UPSTREAM`. Then run `test/vis_smoke/run VIS_CHECKOUT PREVIEW_PACKAGE` from this
+repository. The test uses a temporary runtime store and does not call a model.
+
 ## Test the package
 
 On Linux or macOS, use a package for your platform and run this command from the
