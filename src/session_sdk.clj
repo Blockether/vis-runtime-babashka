@@ -1,0 +1,122 @@
+(ns session-sdk
+  "Named bindings for the stand-alone session worker."
+  (:require [clojure.string :as str]))
+
+(defn fail!
+  ([code message] (fail! {"code" code "message" message}))
+  ([{:strs [code message data] :as fault}]
+   (throw (ex-info message (cond-> {:code code ::fault true}
+                             (contains? fault "data") (assoc :data data))))))
+
+(defn- member? [s] (boolean (and (string? s) (re-matches #"[A-Za-z_][A-Za-z0-9_!?-]*" s))))
+
+(defn- tool-name
+  [id]
+  (let [[_ space member] (re-matches #"(?:(.+)[./])?([^./]+)" id)
+        space (or space "vis")]
+    (when-not (and (member? member) (re-matches #"[a-zA-Z][a-zA-Z0-9_.-]*" space))
+      (fail! "invalid_binding" "The tool ID cannot name a Clojure function."))
+    [(symbol (str/replace space "_" "-")) (symbol (str/replace member "_" "-"))]))
+
+(defn- key-name [k]
+  (cond (string? k) k
+        (and (keyword? k) (nil? (namespace k))) (name k)))
+
+(defn- named-payload
+  [params args]
+  (let [positions (remove #(= "keyword_only" (get % "kind")) params)
+        aliases (into {} (mapcat (fn [{:strs [name aliases]}]
+                                   (map (fn [alias] [alias name]) (cons name aliases)))) params)
+        resolve-name #(let [k (key-name %)]
+                        (or (get aliases k) (get aliases (some-> k (str/replace "-" "_")))
+                            (when-not (seq params) k)))
+        tail (peek args)
+        options? (and (map? tail) (or (> (count args) (count positions))
+                                      (empty? tail)
+                                      (every? resolve-name (keys tail))))
+        positional (if options? (pop args) args)]
+    (when (> (count positional) (count positions))
+      (fail! "invalid_arguments" "Give the declared arguments and an optional final map."))
+    (let [payload (reduce-kv (fn [out key value]
+                               (let [k (resolve-name key)]
+                                 (when (or (nil? k) (contains? out k))
+                                   (fail! "invalid_arguments" "Use each declared argument name at most once."))
+                                 (assoc out k value)))
+                             (zipmap (map #(get % "name") positions) positional)
+                             (if options? tail {}))]
+      (when (some (fn [{:strs [name required]}] (and required (not (contains? payload name)))) params)
+        (fail! "invalid_arguments" "Give all required arguments."))
+      payload)))
+
+(defn- parameters
+  [contract]
+  (let [params (get contract "parameters" [])]
+    (when-not (and (vector? params)
+                   (every? (fn [{:strs [name aliases kind] :as param}]
+                             (and (map? param) (member? name)
+                                  (or (nil? aliases) (and (vector? aliases) (every? member? aliases)))
+                                  (contains? #{nil "positional_only" "positional_or_keyword" "keyword_only"} kind)))
+                           params)
+                   (let [names (mapcat #(cons (get % "name") (get % "aliases")) params)]
+                     (= (count names) (count (set names)))))
+      (fail! "invalid_binding" "Give a contract with distinct named parameters."))
+    params))
+
+(defn- plan-tools
+  [current add remove]
+  (let [ids (mapv #(get % "tool") add)
+        planned (mapv (fn [{:strs [tool summary contract]}]
+                        {:id tool :target (tool-name tool) :summary summary :contract contract
+                         :params (parameters contract) :token (Object.)}) add)
+        replaced (into (set remove) ids)
+        kept (apply dissoc current replaced)
+        targets (set (map :target (vals kept)))
+        old (into {} (map (juxt :target :var)) (vals current))]
+    (when (or (not= (count ids) (count (set ids)))
+              (not= (count planned) (count (set (map :target planned))))
+              (> (+ (count kept) (count planned)) 1024))
+      (fail! "invalid_binding" "Give at most 1024 tools with distinct names."))
+    (doseq [{[space member] :target :as row} planned]
+      (when (or (targets [space member])
+                (some-> (find-ns space) (ns-map) (get member) (not= (old (:target row)))))
+        (fail! "invalid_binding" "The tool name already has a binding.")))
+    [kept planned replaced]))
+
+(defn bind-tools!
+  [tools add remove invoke!]
+  (let [current @tools
+        [kept planned replaced] (plan-tools current add remove)]
+    (doseq [id replaced
+            :let [{[space member] :target v :var} (get current id)]
+            :when (and v (= v (get (ns-interns space) member)))]
+      (ns-unmap space member))
+    (reset! tools
+            (into kept
+                  (map (fn [{:keys [id target summary contract params token] :as row}]
+                         (let [[space member] target
+                               v (intern (or (find-ns space) (create-ns space)) member
+                                         (fn [& args]
+                                           (invoke! id token #(named-payload params (vec args)))))]
+                           (alter-meta! v assoc :doc summary :contract contract)
+                           [id (assoc row :var v)]))) planned))))
+
+(defn bind-data!
+  [guest slots data]
+  (let [before @slots]
+    (when (or (> (count (merge before data)) 1024)
+              (some (fn [name]
+                      (let [sym (symbol name)]
+                        (or (not (member? name)) (special-symbol? sym) (#{'nil 'true 'false} sym)
+                            (and (not (contains? before name)) (contains? (ns-map guest) sym)))))
+                    (keys data)))
+      (fail! "invalid_binding" "Give distinct data names that do not replace guest definitions."))
+    (doseq [[name value] data] (intern guest (symbol name) value))
+    (swap! slots merge data)))
+
+(defn context
+  [slots]
+  (let [{:strs [session filesystem_roots]} (get slots "session_context")]
+    {:session session
+     :roots (into {} (keep (fn [{:strs [name path]}]
+                             (when (and (string? name) (string? path)) [(keyword name) path])))
+                  (when (vector? filesystem_roots) (filter map? filesystem_roots)))}))

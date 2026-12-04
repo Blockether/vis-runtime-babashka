@@ -1,7 +1,9 @@
 (ns session-worker
   (:require [cheshire.core :as json]
             [clojure.string :as str]
-            [session-eval :as guest])
+            [session-eval :as guest]
+            [session-sdk :as sdk]
+            [vis])
   (:import [java.io BufferedInputStream BufferedReader ByteArrayOutputStream IOException OutputStream OutputStreamWriter StringReader]
            [java.net UnixDomainSocketAddress]
            [java.nio ByteBuffer]
@@ -14,6 +16,10 @@
 (def ^:private ^:const max-source 1048576)
 
 (def ^:private ^:const max-id 9007199254740991)
+
+(def ^:private ^:const max-pending 16)
+
+(def ^:dynamic ^:private *block-id* nil)
 
 (def ^:private ^:const output-limit (* 64 1024))
 
@@ -62,7 +68,7 @@
 
 (defn- write-frame!
   [^SocketChannel socket frame ^long limit]
-  (let [^bytes raw (frame-bytes frame)
+  (let [^bytes raw (if (bytes? frame) frame (frame-bytes frame))
         raw (if (<= (dec (alength raw)) limit)
               raw
               (if-let [id (:id frame)]
@@ -168,12 +174,56 @@
                 :else nil))]
       (encode value 0))))
 
+(defn- drain!
+  [{:keys [pending]} error]
+  (doseq [[_ result] (first (reset-vals! pending {}))]
+    (deliver result {"error" (update-keys error name)})))
+
+(defn- check-call!
+  [{:keys [active closing tools]} id token]
+  (when-not (identical? token (get-in @tools [id :token]))
+    (sdk/fail! "stale_binding" "The tool binding is no longer active."))
+  (when-not (and *block-id* (= *block-id* (:id @active)))
+    (sdk/fail! "no_active_block" "The call does not belong to the active block."))
+  (when @closing
+    (sdk/fail! (update-keys (get-in @active [:interrupted :error]) name))))
+
+(defn- host-call!
+  [{:keys [lock active pending reverse-id frame-limit] :as peer} service token payload!]
+  (locking lock (check-call! peer service token))
+  (let [payload (wire-value (payload!))
+        [id result] (locking lock
+                      (check-call! peer service token)
+                      (when (>= (count @pending) max-pending)
+                        (sdk/fail! "pending_limit" "Too many host calls are waiting."))
+                      (let [id (inc @reverse-id)
+                            result (promise)
+                            raw (frame-bytes {:id id :op "host_call" :call (:block @active)
+                                              :service service :payload payload})]
+                        (when (> (dec (alength ^bytes raw)) @frame-limit)
+                          (sdk/fail! "frame_limit" "The host call exceeds the byte limit."))
+                        (when (> id max-id)
+                          (sdk/fail! "request_limit" "The worker has no more request IDs."))
+                        (send! peer raw false)
+                        (reset! reverse-id id)
+                        (swap! pending assoc id result)
+                        [id result]))]
+    (try (let [{:strs [value error]} @result]
+           (if error (sdk/fail! error) value))
+         (catch InterruptedException e
+           (if-let [error (get (deref result 0 nil) "error")]
+             (sdk/fail! error)
+             (throw e)))
+         (finally (locking lock (swap! pending dissoc id))))))
+
 (defn- guest-error
   [code e]
   (let [message (ex-message e)
-        ^String message (if (str/blank? message) "The evaluation failed." message)]
-    (fault code
-           (subs message 0 (.offsetByCodePoints message 0 (min 4096 (text-size message)))))))
+        ^String message (if (str/blank? message) "The evaluation failed." message)
+        data (ex-data e)]
+    (cond-> (fault (if (::sdk/fault data) (:code data) code)
+                   (subs message 0 (.offsetByCodePoints message 0 (min 4096 (text-size message)))))
+      (and (::sdk/fault data) (contains? data :data)) (assoc :data (:data data)))))
 
 (defn- finish-eval!
   [{:keys [active closing] :as peer} {:keys [id output interrupted]} result]
@@ -181,19 +231,24 @@
   (let [value (if interrupted {:error (:error interrupted) :settled false} (assoc result :settled true))
         value (assoc value :stdout (String. ^bytes (:raw output) (int 0) (int @(:end output)) StandardCharsets/UTF_8))]
     (reset! active nil)
+    (drain! peer (fault "no_active_block" "The block has ended."))
     (send! peer {:id id :value value} (and @closing (nil? (:stop-id @closing))))))
 
 (defn- run-block
-  [{:keys [guest] :as peer} id source]
-  (with-open [out (block-writer peer id)]
-    (binding [*out* out *err* out *in* (BufferedReader. (StringReader. "")) *ns* guest]
-      (let [result (try {:value (guest/read-block guest source
-                                                  #(let [value (eval %)] (.flush out) value))}
-                        (catch Throwable e {:error (guest-error "eval_error" e)}))]
-        (if (:error result)
-          result
-          (try (update result :value wire-value)
-               (catch Throwable e {:error (guest-error (or (:code (ex-data e)) "value_type") e)})))))))
+  [{:keys [guest slots] :as peer} id source]
+  (with-open [^OutputStreamWriter out (block-writer peer id)]
+    (let [host-slots @slots
+          {:keys [session roots]} (sdk/context host-slots)]
+      (binding [*out* out *err* out *in* (BufferedReader. (StringReader. "")) *ns* guest
+                *block-id* id vis/session session vis/roots roots
+                vis/*definitions* (partial guest/definitions guest host-slots)]
+        (let [result (try {:value (guest/read-block guest source
+                                                    #(let [value (guest/eval-form guest %)] (.flush out) value))}
+                          (catch Throwable e {:error (guest-error "eval_error" e)}))]
+          (if (:error result)
+            result
+            (try (update result :value wire-value)
+                 (catch Throwable e {:error (guest-error (or (:code (ex-data e)) "value_type") e)}))))))))
 
 (defn- evaluate!
   [{:keys [lock active socket failure] :as peer} id source]
@@ -205,10 +260,11 @@
          (.close ^SocketChannel socket))))
 
 (defn- interrupt!
-  [{:keys [active closing]} error stop-id]
+  [{:keys [active closing] :as peer} error stop-id]
   (let [call @active]
     (reset! closing {:stop-id stop-id})
     (swap! active assoc :interrupted {:error error :until (+ (now-ms) (long unwind-ms))})
+    (drain! peer error)
     (.interrupt ^Thread (:thread call))))
 
 (defn- tick!
@@ -248,6 +304,55 @@
              (string? x) (text-at-most? x max-source)
              :else (or (number? x) (boolean? x) (nil? x)))))
 
+(defn- bind-tools!
+  [{:keys [tools] :as peer} add remove]
+  (when-not (and (vector? add) (<= (count add) 1024)
+                 (every? (fn [{:strs [tool contract summary] :as row}]
+                           (and (map? row) (= #{"tool" "contract" "summary"} (set (keys row)))
+                                (name? tool) (map? contract) (valid-limits? contract 0)
+                                (text-at-most? summary 4096))) add)
+                 (vector? remove) (<= (count remove) 1024) (every? name? remove)
+                 (= (count remove) (count (set remove))))
+    (sdk/fail! "invalid_binding" "Give tool contracts and a list of IDs to remove."))
+  (sdk/bind-tools! tools add remove #(host-call! peer %1 %2 %3)))
+
+(defn- bind!
+  [{:keys [active guest slots] :as peer} id op request]
+  (if @active
+    (reject! peer id "worker_busy" "Change bindings between blocks.")
+    (try (case op
+           "bind_tools" (do (when-not (= #{"op" "id" "add" "remove"} (set (keys request)))
+                              (sdk/fail! "invalid_binding" "Give additions and removals."))
+                            (bind-tools! peer (get request "add") (get request "remove")))
+           "bind_data" (let [data (get request "slots")]
+                         (when-not (and (= #{"op" "id" "slots"} (set (keys request)))
+                                        (map? data) (valid-limits? data 0))
+                           (sdk/fail! "invalid_binding" "Give data slots as an object."))
+                         (sdk/bind-data! guest slots data)))
+         (reply! peer id nil)
+         (catch clojure.lang.ExceptionInfo e
+           (if (::sdk/fault (ex-data e))
+             (send! peer {:id id :error (guest-error "invalid_binding" e)} false)
+             (throw e))))))
+
+(defn- reverse-reply!
+  [{:keys [lock pending reverse-id]} {:strs [id value error] :as frame}]
+  (let [fields (set (keys frame))]
+    (when-not (and (id? id)
+                   (or (and (= #{"id" "value"} fields) (valid-limits? value 0))
+                       (and (= #{"id" "error"} fields) (map? error)
+                            (every? #{"code" "message" "data"} (keys error))
+                            (name? (get error "code")) (text-at-most? (get error "message") 4096)
+                            (not (str/blank? (get error "message"))) (valid-limits? (get error "data") 0))))
+      (fail! "invalid_frame" "Send a valid host reply.")))
+  (locking lock
+    (when (> (long id) (long @reverse-id))
+      (fail! "invalid_frame" "The host reply does not match a worker request."))
+    ;; A reply can arrive after the block or its guest future has ended.
+    (when-let [result (get @pending id)]
+      (swap! pending dissoc id)
+      (deliver result frame))))
+
 (defn- request!
   [{:keys [active closing ready? frame-limit] :as peer}
    {:strs [id op role protocol_version limits block source call] :as request}]
@@ -263,9 +368,10 @@
                  (integer? limit) (<= 4096 limit max-id))
           (do (reset! frame-limit (min limit max-frame))
               (reset! ready? true)
-              (reply! peer id {:protocol_version 1 :capabilities []}))
+              (reply! peer id {:protocol_version 1 :capabilities ["bind_tools" "bind_data" "host_call" "session_context"]}))
           (bad! "Start with a session protocol version 1 handshake.")))
       (not @ready?) (bad! "Send hello before a session request.")
+      (#{"bind_tools" "bind_data"} op) (bind! peer id op request)
       (= op "eval")
       (let [ms (get limits "timeout_ms")]
         (cond
@@ -304,9 +410,11 @@
   [^String path]
   (with-open [socket (SocketChannel/open (UnixDomainSocketAddress/of path))
               in (BufferedInputStream. (Channels/newInputStream socket))]
-    (let [guest (create-ns 'vis.session)
-          peer {:socket socket :guest guest :lock (Object.) :active (atom nil) :closing (atom nil)
+    (let [lock (Object.)
+          guest (create-ns 'vis.session)
+          peer {:socket socket :guest guest :lock lock :active (atom nil) :closing (atom nil)
                 :ready? (atom false) :frame-limit (atom max-frame) :outbox (ArrayBlockingQueue. 64)
+                :tools (atom {}) :slots (atom {}) :pending (atom {}) :reverse-id (atom 0)
                 :failure (atom nil)}
           writer (daemon-thread "session-writer" #(writer-loop! peer))]
       (binding [*ns* guest] (refer 'clojure.core))
@@ -314,16 +422,23 @@
       (try (loop [last-id 0]
              (when-let [frame (read-frame! in @(:frame-limit peer))]
                (let [{:strs [id op]} frame]
-                 (when-not (and (id? id) (> id last-id) (name? op))
-                   (fail! "invalid_frame" "Send a request with an increasing ID and an operation."))
-                 (dispatch! peer frame)
-                 (recur id))))
+                 (if (or (contains? frame "value") (contains? frame "error"))
+                   (do (reverse-reply! peer frame) (recur last-id))
+                   (do (when-not (and (id? id) (> id last-id) (name? op))
+                         (fail! "invalid_frame" "Send a request with an increasing ID and an operation."))
+                       (dispatch! peer frame)
+                       (recur id))))))
            (catch IOException e (when (.isOpen socket) (throw e)))
            (finally
-             (.close socket)
-             (.interrupt writer)
-             (when-let [thread (:thread @(:active peer))] (.interrupt ^Thread thread))
-             (.join writer unwind-ms)))
+             (let [thread (locking lock
+                            (when-let [call @(:active peer)]
+                              (interrupt! peer (fault "host_closed" "The host connection closed.") nil)
+                              (reset! (:active peer) nil)
+                              (:thread call)))]
+               (.close socket)
+               (.interrupt writer)
+               (.join writer unwind-ms)
+               (when thread (.join ^Thread thread unwind-ms)))))
       (when-let [error @(:failure peer)] (throw error)))))
 
 (serve! (first *command-line-args*))

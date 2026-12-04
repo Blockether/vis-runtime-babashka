@@ -32,7 +32,7 @@
                                          {:dir (str dir) :out :string :err :string})]
              (try (with-open [socket (awaited! (future (.accept server)))
                               in (io/reader (Channels/newInputStream socket) :encoding "UTF-8")]
-                    (test! {:socket socket :in in :worker worker}))
+                    (test! {:socket socket :in in :worker worker :dir dir}))
                   (catch Throwable e
                     (when-let [exit (deref worker 50 nil)]
                       (binding [*out* *err*] (println (:err exit))))
@@ -54,24 +54,25 @@
 
 (defn- request!
   [host frame]
-  (when (#{"hello" "eval" "stop" "cancel"} (:op frame))
+  (when (#{"hello" "eval" "stop" "cancel" "bind_tools" "bind_data"} (:op frame))
     (record! (str (:op frame) "_request") frame))
   (raw! host (str (json/generate-string frame) "\n")))
 
 (defn- next-frame!
   [{:keys [^BufferedReader in]}]
   (when-let [line (awaited! (future (.readLine in)))]
-    (let [{:keys [event error value] :as frame} (json/parse-string-strict line true)]
-      (record! (cond event "output_event" error "error" :else "reply") frame)
+    (let [{:keys [event op error value] :as frame} (json/parse-string-strict line true)]
+      (record! (cond event "output_event" op "host_call_request" error "error" :else "reply") frame)
       (when (map? value)
-        (record! (if (contains? value :settled) "eval_result" "hello_result") value))
+        (cond (contains? value :settled) (record! "eval_result" value)
+              (contains? value :protocol_version) (record! "hello_result" value)))
       frame)))
 
 (defn- hello!
   ([host] (hello! host {}))
   ([host limits]
    (request! host {:id 1 :op "hello" :role "session" :protocol_version 1 :limits limits})
-   (expect (= {:id 1 :value {:protocol_version 1 :capabilities []}} (next-frame! host)))))
+   (expect (= {:id 1 :value {:protocol_version 1 :capabilities ["bind_tools" "bind_data" "host_call" "session_context"]}} (next-frame! host)))))
 
 (defn- eval!
   ([host id source] (eval! host id source {}))
@@ -97,6 +98,219 @@
   (expect (= {:id id :value nil} (next-frame! host)))
   (expect (nil? (next-frame! host)))
   (exit! host))
+
+(defn- host-reply!
+  [host frame]
+  (record! (if (:error frame) "error" "reply") frame)
+  (request! host frame))
+
+(def ^:private echo-tool
+  {:tool "fixture.reflect_value" :summary "Return the value."
+   :contract {:parameters [{:name "value" :required true}
+                           {:name "with_note" :kind "keyword_only" :aliases ["note"]}]}})
+
+(defn- bind-tools!
+  [host id add remove]
+  (request! host {:id id :op "bind_tools" :add add :remove remove})
+  (expect (= {:id id :value nil} (next-frame! host))))
+
+(defn- host-call
+  [id block payload]
+  {:id id :op "host_call" :call (str "block-" block) :service (:tool echo-tool) :payload payload})
+
+(defdescribe session-bindings
+  (it "uses the bound ID and sends named arguments; keeps local SDK names"
+      (with-worker
+        (fn [host]
+          (hello! host)
+          (bind-tools! host 2 [echo-tool] [])
+          (eval! host 3 "[(fixture/reflect-value 7 {:note \"yes\"}) (:doc (meta #'fixture/reflect-value)) (vis/gather (constantly 42))]")
+          (expect (= (host-call 1 3 {:value 7 :with_note "yes"}) (next-frame! host)))
+          (host-reply! host {:id 1 :value {"ok" true}})
+          (expect (= [{:ok true} "Return the value." [42]] (get-in (next-frame! host) [:value :value])))
+          (eval! host 4 "(fixture/reflect-value {:value 7 :with-note \"yes\"})")
+          (expect (= (host-call 2 4 {:value 7 :with_note "yes"}) (next-frame! host)))
+          (host-reply! host {:id 2 :value false})
+          (expect (= false (get-in (next-frame! host) [:value :value])))
+          (eval! host 5 "(fixture/reflect-value 1 {:value 2})")
+          (expect (= "invalid_arguments" (get-in (next-frame! host) [:value :error :code])))
+          (stop! host 6))))
+
+  (it "gives the guest a typed host fault, with its optional data"
+      (with-worker
+        (fn [host]
+          (hello! host)
+          (bind-tools! host 2 [echo-tool] [])
+          (let [error {:code "tool_failed" :message "The fixture failed." :data {:reason "fixture"}}]
+            (eval! host 3 (str "(try (fixture/reflect-value 1) (catch clojure.lang.ExceptionInfo e "
+                               "[(:code (ex-data e)) (ex-message e) (get (:data (ex-data e)) \"reason\")]))"))
+            (expect (= (host-call 1 3 {:value 1}) (next-frame! host)))
+            (host-reply! host {:id 1 :error error})
+            (expect (= ["tool_failed" "The fixture failed." "fixture"] (get-in (next-frame! host) [:value :value])))
+            (eval! host 4 "(fixture/reflect-value 2)")
+            (expect (= (host-call 2 4 {:value 2}) (next-frame! host)))
+            (host-reply! host {:id 2 :error error})
+            (expect (= error (get-in (next-frame! host) [:value :error]))))
+          (stop! host 5))))
+
+  (it "unmaps removed names and refuses captured references even after rebind"
+      (with-worker
+        (fn [host]
+          (hello! host)
+          (bind-tools! host 2 [echo-tool] [])
+          (eval! host 3 "(def saved fixture/reflect-value) nil")
+          (expect (true? (get-in (next-frame! host) [:value :settled])))
+          (bind-tools! host 4 [] [(:tool echo-tool)])
+          (eval! host 5 "(some? (ns-resolve 'fixture 'reflect-value))")
+          (expect (= false (get-in (next-frame! host) [:value :value])))
+          (eval! host 6 "(saved 7)")
+          (expect (= "stale_binding" (get-in (next-frame! host) [:value :error :code])))
+          (bind-tools! host 7 [echo-tool] [])
+          (eval! host 8 "(saved 7)")
+          (expect (= "stale_binding" (get-in (next-frame! host) [:value :error :code])))
+          (eval! host 9 "(fixture/reflect-value 7)")
+          (expect (= (host-call 1 9 {:value 7}) (next-frame! host)))
+          (host-reply! host {:id 1 :value "new"})
+          (expect (= "new" (get-in (next-frame! host) [:value :value])))
+          (stop! host 10))))
+
+  (it "does not apply removals when an addition conflicts with a local name"
+      (with-worker
+        (fn [host]
+          (hello! host)
+          (bind-tools! host 2 [echo-tool] [])
+          (request! host {:id 3 :op "bind_tools" :add [(assoc echo-tool :tool "vis/gather")]
+                          :remove [(:tool echo-tool)]})
+          (expect (= "invalid_binding" (get-in (next-frame! host) [:error :code])))
+          (eval! host 4 "(fixture/reflect-value 7)")
+          (expect (= (host-call 1 4 {:value 7}) (next-frame! host)))
+          (host-reply! host {:id 1 :value true})
+          (expect (true? (get-in (next-frame! host) [:value :value])))
+          (stop! host 5))))
+
+  (it "sets data slots and refreshes the session view for the next block"
+      (with-worker
+        (fn [host]
+          (hello! host)
+          (request! host {:id 2 :op "bind_data" :slots {"value" 7 "session_context" {:session {:id "first"}
+                                                                                     :filesystem_roots [{:name "work" :path "/work"}]}}})
+          (expect (= {:id 2 :value nil} (next-frame! host)))
+          (eval! host 3 "[value (get vis/session \"id\") (:work vis/roots)]")
+          (expect (= [7 "first" "/work"] (get-in (next-frame! host) [:value :value])))
+          (request! host {:id 4 :op "bind_data" :slots {"session_context" nil}})
+          (expect (= {:id 4 :value nil} (next-frame! host)))
+          (eval! host 5 "(defn twice [n] (* 2 n)) [value vis/session vis/roots (vis/defs) (vis/defs 'twice)]")
+          (expect (= [7 nil {} [{:name "twice" :kind "helper"}] "(defn twice [n] (* 2 n))"]
+                     (get-in (next-frame! host) [:value :value])))
+          (stop! host 6)))))
+
+(defdescribe session-host-calls
+  (it "routes parallel replies by ID, even when they arrive in reverse order"
+      (with-worker
+        (fn [host]
+          (hello! host)
+          (bind-tools! host 2 [echo-tool] [])
+          (eval! host 3 "(vis/gather #(fixture/reflect-value 7) #(fixture/reflect-value 8))")
+          (let [first (next-frame! host)
+                second (next-frame! host)]
+            (expect (= [1 2] (mapv :id [first second])))
+            (expect (= #{7 8} (set (map #(get-in % [:payload :value]) [first second]))))
+            (doseq [{:keys [id payload]} [second first]]
+              (host-reply! host {:id id :value (* 10 (:value payload))})))
+          (expect (= [70 80] (get-in (next-frame! host) [:value :value])))
+          (stop! host 4))))
+
+  (it "caps pending calls and accepts new calls when replies free a slot"
+      (with-worker
+        (fn [host]
+          (hello! host)
+          (bind-tools! host 2 [echo-tool] [])
+          (eval! host 3 (str "(let [done (promise) calls (mapv (fn [i] (future "
+                             "(try (fixture/reflect-value i) (catch clojure.lang.ExceptionInfo e "
+                             "(deliver done (:code (ex-data e))))))) (range 17))] "
+                             "(println @done) (run! deref calls) (fixture/reflect-value 42))"))
+          (let [frames (mapv (fn [_] (next-frame! host)) (range 16))]
+            (expect (= (vec (range 1 17)) (mapv :id frames)))
+            (expect (= (output 3 "pending_limit\n") (next-frame! host)))
+            (doseq [{:keys [id]} frames] (host-reply! host {:id id :value nil})))
+          (expect (= (host-call 17 3 {:value 42}) (next-frame! host)))
+          (host-reply! host {:id 17 :value 42})
+          (expect (= 42 (get-in (next-frame! host) [:value :value])))
+          (stop! host 4))))
+
+  (it "refuses an oversized call locally without using a reverse ID"
+      (with-worker
+        (fn [host]
+          (hello! host {:frame_bytes 4096})
+          (bind-tools! host 2 [echo-tool] [])
+          (eval! host 3 "(fixture/reflect-value (apply str (repeat 4096 \"a\")))")
+          (expect (= "frame_limit" (get-in (next-frame! host) [:value :error :code])))
+          (eval! host 4 "(fixture/reflect-value 7)")
+          (expect (= (host-call 1 4 {:value 7}) (next-frame! host)))
+          (host-reply! host {:id 1 :value 7})
+          (expect (= 7 (get-in (next-frame! host) [:value :value])))
+          (stop! host 5))))
+
+  (it "does not let a previous block's future call a tool in a later block"
+      (with-worker
+        (fn [host]
+          (hello! host)
+          (bind-tools! host 2 [echo-tool] [])
+          (eval! host 3 (str "(def gate (promise)) (def delayed (future @gate "
+                             "(try (fixture/reflect-value 7) (catch clojure.lang.ExceptionInfo e "
+                             "(:code (ex-data e)))))) nil"))
+          (expect (true? (get-in (next-frame! host) [:value :settled])))
+          (eval! host 4 "(deliver gate true) @delayed")
+          (expect (= "no_active_block" (get-in (next-frame! host) [:value :value])))
+          (stop! host 5))))
+
+  (it "ignores a late reply after draining an unawaited call at block end"
+      (with-worker
+        (fn [host]
+          (hello! host)
+          (bind-tools! host 2 [echo-tool] [])
+          (eval! host 3 (str "(def waiting (future (try (fixture/reflect-value 1) "
+                             "(catch clojure.lang.ExceptionInfo e (:code (ex-data e)))))) "
+                             "(fixture/reflect-value 2)"))
+          (let [calls (into {} (repeatedly 2 #(let [call (next-frame! host)]
+                                                [(get-in call [:payload :value]) (:id call)])))]
+            (host-reply! host {:id (calls 2) :value "done"})
+            (expect (= "done" (get-in (next-frame! host) [:value :value])))
+            (host-reply! host {:id (calls 1) :value "late"}))
+          (eval! host 4 "@waiting")
+          (expect (= "no_active_block" (get-in (next-frame! host) [:value :value])))
+          (stop! host 5))))
+
+  (it "drains typed faults when the host cancels or stops with a call pending"
+      (doseq [[op code] [["cancel" "cancelled"] ["stop" "stopped"]]]
+        (with-worker
+          (fn [host]
+            (hello! host)
+            (bind-tools! host 2 [echo-tool] [])
+            (eval! host 3 (str "(try (fixture/reflect-value 7) (catch clojure.lang.ExceptionInfo e "
+                               "(println (:code (ex-data e)))))"))
+            (expect (= (host-call 1 3 {:value 7}) (next-frame! host)))
+            (request! host (cond-> {:id 4 :op op} (= "cancel" op) (assoc :call "block-3")))
+            (when (= "cancel" op) (expect (= {:id 4 :value nil} (next-frame! host))))
+            (let [[_ reply] (eval-result! host)]
+              (expect (= code (get-in reply [:value :error :code])))
+              (expect (= false (get-in reply [:value :settled])))
+              (when (= "cancel" op) (expect (= "cancelled\n" (get-in reply [:value :stdout])))))
+            (when (= "stop" op) (expect (= {:id 4 :value nil} (next-frame! host))))
+            (expect (nil? (next-frame! host)))
+            (exit! host)))))
+
+  (it "releases a waiting guest with a typed fault before exit on host EOF"
+      (with-worker
+        (fn [{:keys [^SocketChannel socket] :as host}]
+          (hello! host)
+          (bind-tools! host 2 [echo-tool] [])
+          (eval! host 3 (str "(try (fixture/reflect-value 7) (catch clojure.lang.ExceptionInfo e "
+                             "(spit \"host-fault\" (:code (ex-data e)))))"))
+          (expect (= (host-call 1 3 {:value 7}) (next-frame! host)))
+          (.close socket)
+          (exit! host)
+          (expect (= "host_closed" (slurp (fs/file (:dir host) "host-fault"))))))))
 
 (defdescribe session-evaluation
   (it "reads each form after evaluation of the previous form and keeps definitions"
