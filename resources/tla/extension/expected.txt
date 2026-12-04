@@ -9,4 +9,4 @@ mutants/ExtensionHostCall_noOwner.cfg fail OwnerSends
 mutants/ExtensionHostCall_noReplyId.cfg fail ReplyMatchesWaiter
 mutants/ExtensionHostCall_noCancel.cfg fail CancelBeforeRead
 mutants/ExtensionHostCall_noStop.cfg fail StopBeforeRead
-faults/ExtensionHostCall_missingReplyField.cfg fail RequireReplyField
+mutants/ExtensionHostCall_noReplyField.cfg fail RequireReplyField

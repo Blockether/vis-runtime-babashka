@@ -1,13 +1,12 @@
 ---- MODULE ExtensionHostCall ----
 EXTENDS Naturals, Sequences
 
-CONSTANT AllowMalformed
 VARIABLE e
 
 Calls == 1..2
-ReplyKinds == IF AllowMalformed THEN {"value", "error", "missing"} ELSE {"value", "error"}
+ReplyKinds == {"value", "error", "missing"}
 Phases == {"unused", "running", "waiting", "returned"}
-Outcomes == {"none", "value", "host-error", "unexpected-id", "cancelled", "eof"}
+Outcomes == {"none", "value", "host-error", "unexpected-id", "invalid-reply", "cancelled", "eof"}
 
 Init == e = [stack |-> <<1>>, phase |-> [c \in Calls |-> IF c = 1 THEN "running" ELSE "unused"],
              nextId |-> 0, waits |-> [c \in Calls |-> 0], cancelled |-> {}, stopped |-> FALSE, eof |-> FALSE,
@@ -52,19 +51,23 @@ NestedCall ==
 NoService(c) == c = Current /\ e.phase[c] = "running" /\ e' = Return(c, "value")
 HostEOF(c) == Waiting(c) /\ CanRead(c) /\ e' = [Return(c, "eof") EXCEPT !.eof = TRUE]
 
-ReadReplyWith(c, id, kind, checkId, checkCancel, checkStop) ==
+ReadReplyWith(c, id, kind, checkId, checkCancel, checkStop, checkField) ==
     /\ Waiting(c) /\ ~e.eof
     /\ ~checkCancel \/ c \notin e.cancelled
     /\ ~checkStop \/ ~e.stopped
     /\ LET match == id = e.waits[c]
            use == match \/ ~checkId
-           result == CASE ~use -> "unexpected-id" [] kind = "error" -> "host-error" [] OTHER -> "value"
+           missing == kind = "missing"
+           result == CASE ~use -> "unexpected-id"
+                       [] missing /\ checkField -> "invalid-reply"
+                       [] kind = "error" -> "host-error"
+                       [] OTHER -> "value"
        IN e' = [Return(c, result) EXCEPT !.wrongId = @ \/ (~match /\ use),
                                         !.afterCancel = @ \/ c \in e.cancelled,
                                         !.afterStop = @ \/ e.stopped,
-                                        !.acceptedMissing = @ \/ (use /\ kind = "missing")]
+                                        !.acceptedMissing = @ \/ (use /\ missing /\ ~checkField)]
 
-ReadReply(c, id, kind) == ReadReplyWith(c, id, kind, TRUE, TRUE, TRUE)
+ReadReply(c, id, kind) == ReadReplyWith(c, id, kind, TRUE, TRUE, TRUE, TRUE)
 
 Next == \/ \E c \in Calls:
               \/ Send(c) \/ Stop(c) \/ FinishCancelled(c) \/ NoService(c) \/ HostEOF(c)

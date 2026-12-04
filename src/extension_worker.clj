@@ -8,7 +8,9 @@
            [java.util Base64]))
 
 (load-file (str (io/file (.getParent (io/file *file*)) "extension_sdk.bb")))
+
 (require '[vis.extension :as sdk])
+
 (load-file (str (io/file (.getParent (io/file *file*)) "extension_ui.bb")))
 
 (defn- wire-key
@@ -105,9 +107,10 @@
                       (not= id (get reply "id")) (throw (ex-info "Unexpected service reply." {}))
                       (contains? reply "error") (let [{:strs [message code]} (get reply "error")]
                                                   (throw (ex-info message {:code code
-                                                                          :type (when (= "unsupported" code)
-                                                                                  :vis/unsupported)})))
-                      :else (get reply "value"))
+                                                                           :type (when (= "unsupported" code)
+                                                                                   :vis/unsupported)})))
+                      (contains? reply "value") (get reply "value")
+                      :else (throw (ex-info "Send a valid service reply." {:code "invalid_reply"})))
                     (throw (ex-info "Vis closed the extension connection." {}))))))
             (dispatch! [{:strs [id op role protocol_version package_dir declaration implementation
                                 prepared call target kind arguments]}]
@@ -140,8 +143,8 @@
                           (throw (ex-info "Unknown extension operation." {:code "unsupported"})))})
                 (catch Exception e
                   (send! {:id id :error {:code (or (:code (ex-data e))
-                                                 (when (= :vis/unsupported (:type (ex-data e))) "unsupported")
-                                                 "worker-error")
+                                                   (when (= :vis/unsupported (:type (ex-data e))) "unsupported")
+                                                   "worker-error")
                                          :message (or (ex-message e) "The extension operation failed.")}}))))]
       (binding [*out* *err* *in* (java.io.StringReader. "")]
         (loop []

@@ -22,18 +22,18 @@
        (finally (future-cancel task))))
 
 (defn- with-peer
-  [legacy? test!]
+  [role test!]
   (let [dir (fs/create-temp-dir {:dir "/tmp" :prefix "vis-bb-"})
         path (str (fs/path dir "s"))
         exe (-> (ProcessHandle/current) .info .command (.orElse nil) fs/absolutize str)
-        root (if legacy?
-               (str (fs/parent exe))
-               (or (System/getenv "VIS_SESSION_TEST_PACKAGE") (str (fs/absolutize "src"))))
-        file (if legacy? "worker.clj" "session_worker.clj")
+        root (if (= role :session)
+               (or (System/getenv "VIS_SESSION_TEST_PACKAGE") (str (fs/absolutize "src")))
+               (str (fs/parent exe)))
+        file (case role :legacy "worker.clj" :extension "extension_worker.clj" :session "session_worker.clj")
         argv [exe "--config" (str root "/bb.edn") "--classpath" root (str root "/" file) path]]
     (try (with-open [server (ServerSocketChannel/open StandardProtocolFamily/UNIX)]
            (.bind server (UnixDomainSocketAddress/of path))
-           (let [worker (process/process (cond-> argv legacy? (conj "fixture"))
+           (let [worker (process/process (cond-> argv (= role :legacy) (conj "fixture"))
                                          {:dir (str dir) :out :string :err :string})]
              (try (with-open [socket (awaited! (future (.accept server)))
                               in (io/reader (Channels/newInputStream socket) :encoding "UTF-8")]
@@ -45,7 +45,7 @@
                   (finally (process/destroy-tree worker)))))
          (finally (fs/delete-tree dir)))))
 
-(defn- with-worker [test!] (with-peer false test!))
+(defn- with-worker [test!] (with-peer :session test!))
 
 (defn- record!
   [definition frame]
@@ -213,7 +213,45 @@
                      (get-in (next-frame! host) [:value :value])))
           (stop! host 6)))))
 
+(defdescribe extension-host-calls
+  (it "distinguishes a null service value from a missing reply field"
+      (with-peer :extension
+        (fn [{:keys [dir] :as host}]
+          (spit (fs/file dir "fixture.clj")
+                "(ns fixture (:require [vis.extension :as vis])) (defn probe [] (vis/state-dir))")
+          (request! host {:id 1 :op "hello" :role "extension" :protocol_version 1 :limits {}})
+          (expect (= {:id 1 :value {:protocol_version 1 :capabilities []}} (next-frame! host)))
+          (request! host {:id 2 :op "bind" :package_dir (str dir) :implementation "fixture.clj#fixture"
+                          :declaration {:tools [{:id "probe" :parameters []}]}})
+          (expect (= {:id 2 :value {:bound ["probe"]}} (next-frame! host)))
+          (doseq [[id call reply result] [[3 "probe-3" {:id 1 :value nil} {:id 3 :value nil}]
+                                          [4 "probe-4" {:id 2} {:id 4 :error {:code "invalid_reply"
+                                                                              :message "Send a valid service reply."}}]]]
+            (request! host {:id id :op "call" :call call :target "probe" :kind "tool" :arguments {}})
+            (expect (= {:id (:id reply) :op "host_call" :call call :service "state-dir" :payload nil}
+                       (next-frame! host)))
+            (if (contains? reply :value) (host-reply! host reply) (request! host reply))
+            (expect (= result (next-frame! host))))
+          (stop! host 5)))))
+
 (defdescribe session-host-calls
+  (it "accepts a null host value and closes on an ID-only host reply"
+      (with-worker
+        (fn [{:keys [worker] :as host}]
+          (hello! host)
+          (bind-tools! host 2 [echo-tool] [])
+          (eval! host 3 "(nil? (fixture/reflect-value 7))")
+          (expect (= (host-call 1 3 {:value 7}) (next-frame! host)))
+          (host-reply! host {:id 1 :value nil})
+          (expect (= {:id 3 :value {:stdout "" :settled true :value true}} (next-frame! host)))
+          (eval! host 4 "(fixture/reflect-value 7)")
+          (expect (= (host-call 2 4 {:value 7}) (next-frame! host)))
+          (request! host {:id 2})
+          (expect (nil? (next-frame! host)))
+          (let [{:keys [exit err]} (awaited! (future @worker))]
+            (expect (not (zero? exit)))
+            (expect (str/includes? err "Send a request with an increasing ID and an operation."))))))
+
   (it "routes parallel replies by ID, even when they arrive in reverse order"
       (with-worker
         (fn [host]
@@ -546,7 +584,7 @@
   (it "exchanges checkpoints with the packaged protocol 3 worker in both directions"
       (doseq [{:keys [fixture setup recover expected]} checkpoint-cases]
         (let [expected-state (fixture-state fixture)
-              legacy (with-peer true
+              legacy (with-peer :legacy
                        (fn [host]
                          (legacy-hello! host)
                          (expect (= {:stdout ""} (legacy-request! host 3 "run_block" setup)))
@@ -569,7 +607,7 @@
               (expect (= expected (guest-block! host 4 recover)))
               (expect (= (select-keys new [:source :values]) (select-keys (capture! host 5) [:source :values])))
               (stop! host 6)))
-          (with-peer true
+          (with-peer :legacy
             (fn [host]
               (legacy-hello! host)
               (expect (nil? (legacy-request! host 3 "restore" (select-keys (portable-values new) [:source :values]))))
@@ -817,7 +855,7 @@
             waiting-for-host []
             all-names (into bound local)
             probe (str "(mapv str (filter (ns-publics 'vis) '" all-names "))")
-            legacy (with-peer true
+            legacy (with-peer :legacy
                      (fn [host]
                        (legacy-hello! host)
                        (legacy-request! host 3 "bind_tools"

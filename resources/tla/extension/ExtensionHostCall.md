@@ -7,7 +7,7 @@
 | `Send` | `src/extension_worker.clj`, `serve!` / `host-call` | Only the owner thread can send a service request. It increments its request counter before sending. |
 | `NestedCall`, `NoService` | `src/extension_worker.clj`, `serve!` / `host-call` and `dispatch!` | While it waits for a service reply, the owner dispatches a frame that has `op`. A nested handler can return or make its own service request. The inner wait is on top of the outer wait. |
 | `Cancel`, `Stop`, `FinishCancelled` | `src/extension_worker.clj`, `serve!` / `dispatch!` and `host-call` | Cancel marks the named call. Stop sets the worker flag. The wait loop checks both before the next read. Returning from a dispatched handler removes its cancel entry in `finally`. |
-| `ReadReply`, `HostEOF` | `src/extension_worker.clj`, `serve!` / `host-call` and `read-frame` | A reply without `op` must match the current wait ID. The worker throws on a different ID, a host error, or EOF. Otherwise it reads `value`. There is no check that `value` is present. |
+| `ReadReply`, `HostEOF` | `src/extension_worker.clj`, `serve!` / `host-call` and `read-frame` | A reply without `op` must match the current wait ID. The worker throws on a different ID, a host error, or EOF. It returns `value` only when that field is present. A reply with neither field gives `invalid_reply`. |
 
 ## Assumptions and bounds
 
@@ -20,9 +20,8 @@ the next read, not cancellation of a service effect or interruption of an
 extension handler that does not make a service call. It does not model guest
 exception recovery, partial frames, arbitrary nesting, or writer failures.
 
-The baseline permits replies with a `value` or `error` field. The fault config
-also permits an object with only a matching `id`. It uses the same worker
-steps: it changes the input, not a code guard.
+The baseline accepts a host value or error and rejects a matching reply that
+has neither field. A `value` field can contain null.
 
 ## Results
 
@@ -32,23 +31,12 @@ steps: it changes the input, not a code guard.
 | `ReplyMatchesWaiter` | `noReplyId` removes the check against the current wait ID. |
 | `CancelBeforeRead` | `noCancel` removes the check for the current cancelled call. |
 | `StopBeforeRead` | `noStop` removes the stopped flag check. |
+| `RequireReplyField` | `noReplyField` removes the field check. |
 
-The baseline also checks `DistinctWaitIds` and `RequireReplyField`.
-`faults/ExtensionHostCall_missingReplyField.cfg` fails `RequireReplyField`: the
-extension accepts a reply that has neither `value` nor `error` as a null value.
-The protocol reply forms require one of these fields.
-
-To reproduce, start `src/extension_worker.clj` against a local Unix socket with
-the normal package files. Send a valid `hello`, bind a tool named `probe` from
-`fixture.clj#fixture`, and call it in a tool request with ID 3. Use this file:
-
-```clojure
-(ns fixture (:require [vis.extension :as vis]))
-(defn probe [] (vis/state-dir))
-```
-
-When the worker sends the `state-dir` service request with ID 1, send the line
-`{"id":1}`. The worker returns `{"id":3,"value":null}` instead of an error.
-This was reproduced with Babashka 1.12.214. No worker code changed.
+The baseline also checks `DistinctWaitIds`. The `noReplyField` mutant removes
+the field check and breaks `RequireReplyField`. This models the old behavior:
+the extension accepted an ID-only reply as a null value. A socket test in
+`test/session_worker_test.clj` now checks both an ID-only reply and a reply with
+an explicit null value.
 
 Run `bin/check-tla --only ExtensionHostCall`.
