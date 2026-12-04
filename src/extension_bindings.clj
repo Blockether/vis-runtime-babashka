@@ -29,8 +29,9 @@
   (concat
     (filter #(map? (get declaration %)) runtime-callbacks)
     (for [[kind field] [["hooks" "id"] ["slash_commands" "name"] ["apps" "key"]
-                        ["app_actions" "id"] ["automations" "key"]]
-          row (get declaration kind)]
+                        ["app_actions" "id"] ["automations" "key"] ["keybindings" "key"]]
+          row (get declaration kind)
+          :when (or (not= "keybindings" kind) (contains? row "handler"))]
       (str kind "/" (get row field)))
     (map-indexed (fn [n _] (str "network_filters/" n)) (get declaration "network_filters"))
     (for [{:strs [id callbacks]} (get declaration "providers") slot (keys callbacks)]
@@ -61,15 +62,19 @@
                                         (#{'def 'defn 'defn- 'clojure.core/def
                                            'clojure.core/defn 'clojure.core/defn-} (first form)))
                                (second form))) forms))
-          ids (concat (map first (tools declaration)) (callbacks declaration))
-          symbols (map handler-symbol ids)]
+          required (map (comp handler-symbol first) (tools declaration))
+          callback-ids (callbacks declaration)
+          local (filter names (map handler-symbol callback-ids))
+          symbols (concat required local)]
+      (doseq [id callback-ids :when (not (names (handler-symbol id)))]
+        (binding [*out* *err*] (println (str id ": not bound by Babashka."))))
       (cond
         (not= (list namespace) (keep #(when (and (seq? %) (#{'ns 'clojure.core/ns} (first %)))
                                       (second %)) forms))
         ["Declare the locator namespace in the extension entry."]
         (not= (count symbols) (count (set symbols)))
         ["Two declaration IDs map to the same handler."]
-        :else (into [] (comp (remove names) (map #(str "Missing declared handler " % "."))) symbols)))
+        :else (into [] (comp (remove names) (map #(str "Missing declared handler " % "."))) required)))
     (catch Throwable e
       (let [message (str "Cannot inspect the extension entry: " (ex-message e))]
         [(subs message 0 (min 4096 (count message)))]))))
@@ -93,7 +98,7 @@
                        v))
           tools (into {} (map (fn [[id row]] [id [(resolve! id) (get row "parameters")]]))
                       (tools declaration))
-          callback-ids (distinct (concat (callbacks declaration)
+          callback-ids (distinct (concat (filter #(contains? vars (handler-symbol %)) (callbacks declaration))
                                          (filter (fn [id]
                                                    (let [v (get vars (handler-symbol id))]
                                                      (and (var? v) (fn? @v))))
@@ -103,8 +108,8 @@
           prompt (directive 'vis-prompt)
           grants (directive 'vis-grants)]
       {:tools tools :callbacks callbacks
-       :setting-readers (into {} (keep (fn [{:strs [id read]}]
-                                         (when read [id (get callbacks (str "settings/" id "/read"))])))
+       :setting-readers (into {} (keep (fn [{:strs [id]}]
+                                         (when-let [reader (get callbacks (str "settings/" id "/read"))] [id reader])))
                               (get declaration "settings"))
        :reply (cond-> {:bound (sort (into (set (keys tools)) (keys callbacks)))}
                 (some? prompt) (assoc :prompt prompt)

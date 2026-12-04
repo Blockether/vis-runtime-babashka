@@ -2,6 +2,7 @@
   (:require [babashka.fs :as fs]
             [babashka.process :as process]
             [cheshire.core :as json]
+            [extension-bindings :as bindings]
             [lazytest.core :refer [around-each defdescribe expect it set-ns-context!]])
   (:import [java.io File FileOutputStream]
            [java.lang ProcessHandle]
@@ -147,3 +148,30 @@
       (expect (= "invalid-request" (get-in (tool! "inspect" {:root (str *root*)
                                                              :implementation implementation})
                                            [:error :code])))))
+
+(defdescribe callback-binding
+  (it "reports only local callbacks and still requires every tool"
+      (fixture! *root* "{}")
+      (let [entry (fs/file *root* "babashka/extension.bb")
+            ns-name (gensym "callback-fixture-")
+            locator (str "babashka/extension.bb#" ns-name)
+            declaration {"tools" [{"id" "echo"}]
+                         "context" {"handler" "context"}
+                         "hooks" [{"id" "other"}]}
+            request {:root (str *root*) :implementation locator :declaration declaration}
+            bind #(bindings/bind! (str *root*) locator % {})]
+        (spit entry (str "(ns " ns-name ") (defn echo [] 1) (defn context [_] {})"))
+        (expect (= [] (:problems (tool! "inspect" request))))
+        (expect (= ["context" "echo"] (get-in (bind declaration) [:reply :bound])))
+        (expect (= "Cannot bind local function missing."
+                   (try (bind (assoc declaration "tools" [{"id" "missing"}]))
+                        (catch Exception e (ex-message e)))))))
+
+  (it "rejects a declared callback defined as a non-function"
+      (fixture! *root* "{}")
+      (let [ns-name (gensym "callback-fixture-")
+            locator (str "babashka/extension.bb#" ns-name)]
+        (spit (fs/file *root* "babashka/extension.bb") (str "(ns " ns-name ") (def context 42)"))
+        (expect (= "Cannot bind local function context."
+                   (try (bindings/bind! (str *root*) locator {"context" {"handler" "context"}} {})
+                        (catch Exception e (ex-message e))))))))
