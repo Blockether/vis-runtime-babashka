@@ -42,6 +42,15 @@
               ::live (Object.)}))
          row)))))
 
+(defn completed
+  "Wrap a synchronous host reply without inventing a host Task reference."
+  [kind value]
+  (let [row {"kind" kind "state" "done"}]
+    (with-meta row {:vis/task true ::live (Object.)
+                    ::completed {"state" "done" "value" value}})))
+
+(defn- completion [handle] (::completed (meta handle)))
+
 (defn- task-route [fail! handle route]
   (let [{:keys [ref] :as data} (::routes (meta handle))]
     (when-not ref (fail! "invalid_arguments" "Give a live shell Task."))
@@ -54,10 +63,8 @@
     (invoke {"handle" ref "operation" operation "options" opts})))
 
 (defn- observe [fail! handles millis]
-  (when-not (and (sequential? handles) (<= 1 (bounded-count 65 handles) 64))
-    (fail! "invalid_arguments" "Give one to 64 shell Tasks."))
   (when-not (and (integer? millis) (<= 0 millis Long/MAX_VALUE))
-    (fail! "TypeError" "Give a nonnegative timeout in milliseconds for shell Tasks."))
+    (fail! "TypeError" "Give a nonnegative timeout in milliseconds for Tasks."))
   (let [routes (mapv #(task-route fail! % :wait) handles)
         invoke (second (first routes))
         token (::token (meta invoke))]
@@ -80,23 +87,31 @@
           ;; Do not invent a successful exit if the host omitted the final snapshot.
           {"state" "missing"})))))
 
+(defn- wait-first [fail! handles millis]
+  (when-not (and (sequential? handles) (<= 1 (bounded-count 65 handles) 64))
+    (fail! "invalid_arguments" "Give one to 64 Tasks."))
+  (when-not (and (integer? millis) (<= 0 millis Long/MAX_VALUE))
+    (fail! "TypeError" "Give a nonnegative timeout in milliseconds for Tasks."))
+  (let [handles (vec handles)
+        grouped (group-by #(boolean (completion (handles %))) (range (count handles)))
+        ready (get grouped true)
+        shell (get grouped false)
+        reply (when (seq shell) (observe fail! (mapv handles shell) (if (seq ready) 0 millis)))]
+    {:done (mapv handles (sort (into (vec ready) (map shell (get reply "done")))))
+     :pending (mapv handles (map shell (get reply "pending")))}))
+
 (defn install!
   "Install legacy Task functions. A handle keeps its admitted binding tokens."
   [options fail!]
-  (intern 'vis 'snapshot (fn [handle] (snapshot-value (operate fail! handle "snapshot" {}))))
+  (intern 'vis 'snapshot (fn [handle] (if (completion handle) handle (snapshot-value (operate fail! handle "snapshot" {})))))
   (intern 'vis 'send (fn [handle opts] (operate fail! handle "send" (options opts))))
   (intern 'vis 'logs (fn [handle & [opts]] (operate fail! handle "logs" (options opts))))
-  (intern 'vis 'cancel (fn [handle] (operate fail! handle "cancel" {})))
-  (intern 'vis 'wait (fn [handle & [millis]] (wait-one fail! handle millis)))
-  (intern 'vis 'wait-first
-          (fn [handles & [millis]]
-            (let [reply (observe fail! handles millis)
-                  handles (vec handles)]
-              {:done (mapv handles (get reply "done"))
-               :pending (mapv handles (get reply "pending"))})))
+  (intern 'vis 'cancel (fn [handle] (if (completion handle) false (operate fail! handle "cancel" {}))))
+  (intern 'vis 'wait (fn [handle & [millis]] (or (completion handle) (wait-one fail! handle millis))))
+  (intern 'vis 'wait-first (fn [handles & [millis]] (wait-first fail! handles millis)))
   (intern 'vis 'result
           (fn [handle & [millis]]
-            (let [{:strs [state value error]} (wait-one fail! handle millis)]
+            (let [{:strs [state value error]} (or (completion handle) (wait-one fail! handle millis))]
               (if (= "done" state)
                 value
                 (fail! (str "task_" state) (or error (str "Task state: " state))))))))

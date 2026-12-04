@@ -1,6 +1,7 @@
 (ns session-sdk
   "Named bindings for the stand-alone session worker."
   (:require [clojure.string :as str]
+            [session-coordination :as coordination]
             [session-services :as services]))
 
 (defn fail!
@@ -64,7 +65,7 @@
     params))
 
 (defn- plan-tools
-  [current add remove]
+  [current mcp add remove]
   (let [ids (mapv #(get % "tool") add)
         planned (mapv (fn [{:strs [tool summary contract]}]
                         {:id tool :target (or (services/public-target tool) (tool-name tool)) :summary summary :contract contract
@@ -72,21 +73,24 @@
         replaced (into (set remove) ids)
         kept (apply dissoc current replaced)
         targets (set (map :target (vals kept)))
-        old (into {} (map (juxt :target :var)) (vals current))]
+        old (into {} (map (juxt :target :var)) (vals current))
+        aliases (coordination/members mcp)]
     (when (or (not= (count ids) (count (set ids)))
               (not= (count planned) (count (set (map :target planned))))
               (> (+ (count kept) (count planned)) 1024))
       (fail! "invalid_binding" "Give at most 1024 tools with distinct names."))
     (doseq [{[space member] :target :as row} planned]
-      (when (or (targets [space member])
-                (some-> (find-ns space) (ns-map) (get member) (not= (old (:target row)))))
-        (fail! "invalid_binding" "The tool name already has a binding.")))
+      (let [v (some-> (find-ns space) ns-map (get member))
+            referred? (and (= 'council space) (= 'clojure.core (some-> v meta :ns ns-name)))
+            alias (get-in aliases [(symbol (str space) (str member)) :var])]
+        (when (or (targets [space member]) (and v (not referred?) (not= v (old (:target row))) (not= v alias)))
+          (fail! "invalid_binding" "The tool name already has a binding."))))
     [kept planned replaced]))
 
 (defn bind-tools!
-  [tools add remove invoke!]
+  [tools mcp add remove invoke!]
   (let [current @tools
-        [kept planned replaced] (plan-tools current add remove)]
+        [kept planned replaced] (plan-tools current mcp add remove)]
     (doseq [id replaced
             :let [{[space member] :target v :var} (get current id)]
             :when (and v (= v (get (ns-interns space) member)))]
@@ -96,22 +100,26 @@
                   (map (fn [{:keys [id target summary contract params token] :as row}]
                          (let [[space member] target
                                invoke (fn [& args] (invoke! id token #(named-payload params (vec args))))
+                               alias (get-in (coordination/members mcp) [(symbol (str space) (str member)) :var])
+                               _ (when (and alias (= alias (get (ns-interns space) member)))
+                                   (ns-unmap space member))
                                v (intern (or (find-ns space) (create-ns space)) member
-                                         (services/wrap id tools invoke invoke! fail!))]
+                                         (services/wrap id tools mcp invoke invoke! fail!))]
                            (alter-meta! v assoc :doc summary :contract contract)
                            [id (assoc row :var v)]))) planned))))
 
 (defn bind-data!
   [guest slots data]
-  (let [before @slots]
+  (let [before @slots
+        names (dissoc data "session_mcp_catalogs")]
     (when (or (> (count (merge before data)) 1024)
               (some (fn [name]
                       (let [sym (symbol name)]
                         (or (not (member? name)) (special-symbol? sym) (#{'nil 'true 'false} sym)
                             (and (not (contains? before name)) (contains? (ns-map guest) sym)))))
-                    (keys data)))
+                    (keys names)))
       (fail! "invalid_binding" "Give distinct data names that do not replace guest definitions."))
-    (doseq [[name value] data] (intern guest (symbol name) value))
+    (doseq [[name value] names] (intern guest (symbol name) value))
     (swap! slots merge data)))
 
 (defn context

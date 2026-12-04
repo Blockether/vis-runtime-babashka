@@ -327,7 +327,7 @@
              :else (or (number? x) (boolean? x) (nil? x)))))
 
 (defn- bind-tools!
-  [{:keys [tools] :as peer} add remove]
+  [{:keys [tools mcp] :as peer} add remove]
   (when-not (and (vector? add) (<= (count add) 1024)
                  (every? (fn [{:strs [tool contract summary] :as row}]
                            (and (map? row) (= #{"tool" "contract" "summary"} (set (keys row)))
@@ -336,10 +336,10 @@
                  (vector? remove) (<= (count remove) 1024) (every? name? remove)
                  (= (count remove) (count (set remove))))
     (sdk/fail! "invalid_binding" "Give tool contracts and a list of IDs to remove."))
-  (sdk/bind-tools! tools add remove #(host-call! peer %1 %2 %3)))
+  (sdk/bind-tools! tools mcp add remove #(host-call! peer %1 %2 %3)))
 
 (defn- bind!
-  [{:keys [active guest slots] :as peer} id op request]
+  [{:keys [active guest slots tools mcp] :as peer} id op request]
   (if @active
     (reject! peer id "worker_busy" "Change bindings between blocks.")
     (try (case op
@@ -351,6 +351,7 @@
                                         (map? data) (valid-limits? data 0))
                            (sdk/fail! "invalid_binding" "Give data slots as an object."))
                          (sdk/bind-data! guest slots data)))
+         (services/refresh-mcp! tools mcp @slots #(host-call! peer %1 %2 %3) sdk/fail!)
          (reply! peer id nil)
          (catch clojure.lang.ExceptionInfo e
            (if (::sdk/fault (ex-data e))
@@ -462,14 +463,14 @@
           guest (create-ns 'vis.session)
           peer {:socket socket :guest guest :lock lock :active (atom nil) :closing (atom nil)
                 :ready? (atom false) :frame-limit (atom max-frame) :outbox (ArrayBlockingQueue. 64)
-                :tools (atom {}) :slots (atom {}) :pending (atom {}) :reverse-id (atom 0)
+                :tools (atom {}) :mcp (atom {}) :slots (atom {}) :pending (atom {}) :reverse-id (atom 0)
                 :history (atom {:helpers [] :dependencies []})
                 :failure (atom nil)}
           writer (daemon-thread "session-writer" #(writer-loop! peer))]
       (binding [*ns* guest]
         (refer 'clojure.core)
         (alias 'vis 'vis))
-      (services/install-sdk! (:tools peer) #(host-call! peer %1 %2 %3) sdk/fail!)
+      (services/install-sdk! (:tools peer) (:mcp peer) #(host-call! peer %1 %2 %3) sdk/fail!)
       (.start writer)
       (try (loop [last-id 0]
              (when-let [frame (read-frame! in @(:frame-limit peer))]

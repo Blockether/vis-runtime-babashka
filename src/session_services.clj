@@ -1,6 +1,8 @@
 (ns session-services
   "Project admitted file services and the tool catalog into the guest SDK."
-  (:require [clojure.string :as str]
+  (:require [cheshire.core :as json]
+            [clojure.string :as str]
+            [session-coordination :as coordination]
             [session-tasks :as tasks]
             [session-views :as views]
             [vis])
@@ -22,7 +24,8 @@
     (= "session.bash" id) ['vis 'bash]
     (views/member id) ['vis (views/member id)]
     (= "session.shell_operation" id) ['session '_shell-operation]
-    (= "session.shell_wait" id) ['session '_shell-wait]))
+    (= "session.shell_wait" id) ['session '_shell-wait]
+    :else (coordination/target id)))
 
 (def ^:private local-tools
   {'vis/all "Read one text window from a page."
@@ -35,10 +38,10 @@
 
 (defn- qualified-symbol [[space member]] (symbol (str space) (str member)))
 
-(defn- public-rows [tools]
-  (into (sorted-map)
+(defn- public-rows [tools mcp]
+  (into (into (sorted-map) (coordination/members mcp))
         (keep (fn [[id {[space member] :target :as row}]]
-                (when (and (not= "session.page" id) (not (str/starts-with? (name member) "_")))
+                (when (and (not (#{"session.page" "session.view_problems"} id)) (not (str/starts-with? (name member) "_")))
                   [(qualified-symbol [space member]) row])))
         @tools))
 
@@ -55,19 +58,19 @@
 
 (defn- local-rows [tools]
   (let [ids (set (keys @tools))]
-    (cond-> (into local-tools
+    (cond-> (into (merge local-tools (coordination/help-rows ids))
                   (map (fn [[member summary]] [(symbol "vis" (name member)) summary]))
                   (tasks/help-rows ids))
       (ids "session.attach") (assoc 'vis.ui/state "Read the current state of an app."))))
 
 (defn install-catalog!
   "Install the local catalog. Its data comes from the current binding table."
-  [tools]
-  (intern 'vis 'tools (fn [] (vec (sort (into (set (keys (local-rows tools))) (keys (public-rows tools)))))))
-  (intern 'vis 'contract (fn [target] (:contract (catalog-row (public-rows tools) target)))))
+  [tools mcp]
+  (intern 'vis 'tools (fn [] (vec (sort (into (set (keys (local-rows tools))) (keys (public-rows tools mcp)))))))
+  (intern 'vis 'contract (fn [target] (:contract (catalog-row (public-rows tools mcp) target)))))
 
-(defn- discovery-facts [tools]
-  (let [rows (public-rows tools)
+(defn- discovery-facts [tools mcp]
+  (let [rows (public-rows tools mcp)
         local-tools (local-rows tools)]
     {"names" (mapv str (sort (into (set (keys local-tools)) (keys rows))))
      "docs" (into (update-keys local-tools str)
@@ -143,11 +146,17 @@
 
 (defn install-sdk!
   "Load local builders and install their host-facing operations."
-  [tools request! fail!]
+  [tools mcp request! fail!]
   (views/load-ui!)
-  (tasks/install! (partial options fail!) fail!)
-  (views/install-state! (partial admitted tools request! fail!) (partial options fail!) fail!)
-  (install-catalog! tools))
+  (let [admit (partial admitted tools request! fail!)]
+    (tasks/install! (partial options fail!) fail!)
+    (views/install-state! admit (partial options fail!) fail!)
+    (coordination/install! mcp admit fail!)
+    (install-catalog! tools mcp)))
+
+(defn refresh-mcp! [tools mcp slots request! fail!]
+  (coordination/refresh! mcp (get slots "session_mcp_catalogs" {})
+                         (partial admitted tools request! fail!) fail!))
 
 (def ^:private grep-aliases
   {"path" "paths" "dir" "paths" "dirs" "paths"
@@ -165,7 +174,7 @@
 
 (defn wrap
   "Wrap a binding without giving its public name any additional authority."
-  [id tools invoke request! fail!]
+  [id tools mcp invoke request! fail!]
   (let [call (fn [& args] (decode-result tools request! fail! #(apply invoke args)))
         admitted (partial admitted tools request! fail!)
         options (partial options fail!)]
@@ -183,12 +192,19 @@
       "session.edit" (fn [& args] (apply call (path-value (vec args))))
       "session.doc" (fn doc
                       ([] (doc nil))
-                      ([target] (let [rows (public-rows tools)
-                                      name (or (some-> (catalog-row rows target) :target qualified-symbol str)
+                      ([target] (let [row (catalog-row (public-rows tools mcp) target)
+                                      name (or (some-> row :target qualified-symbol str)
                                                (target-name target))]
-                                  (call {"facts" (discovery-facts tools) "target" name}))))
+                                  (if (:exact row)
+                                    (or (when-let [summary (:summary row)]
+                                          (str summary "\n\nInput schema: "
+                                               (json/generate-string (:contract row))))
+                                        (call {"facts" (discovery-facts tools mcp)
+                                               "target" (str (namespace (symbol name)) "." (:exact row))}))
+                                    (call {"facts" (discovery-facts tools mcp) "target" name})))))
       "session.apropos" (fn apropos
                           ([] (apropos nil))
-                          ([pattern] (apropos-result (invoke {"facts" (discovery-facts tools) "pattern" (str pattern)}))))
+                          ([pattern] (apropos-result (invoke {"facts" (discovery-facts tools mcp) "pattern" (str pattern)}))))
       "session.bash" (tasks/wrap-bash call admitted options path-value fail!)
-      (if (views/member id) (views/wrap id call options fail!) invoke))))
+      (if (views/member id) (views/wrap id call options fail!)
+          (coordination/wrap mcp id call fail!)))))

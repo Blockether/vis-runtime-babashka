@@ -1060,11 +1060,10 @@
             (expect (= (vec (repeat (count waiting-for-media) "unavailable")) (guest-block! host 2 script))))
           (stop! host 3))))
 
-  (it "keeps the legacy public names except operations that need a host service"
+  (it "keeps the legacy public names, including operations that report unavailable"
       (let [all-names '[vis/bash vis/snapshot vis/send vis/logs vis/cancel vis/wait vis/wait-first vis/result
                         vis/attach vis/attachments vis/attachment vis/read-attachment vis/show-attachment
                         vis.ui/state vis.ui/events vis.ui/changed vis.ui/patch vis.ui/close]
-            waiting-for-host #{"vis.ui/events" "vis.ui/changed" "vis.ui/patch" "vis.ui/close"}
             probe (str "(into [] (comp (filter #(ns-resolve (symbol (namespace %)) (symbol (name %)))) (map str)) '" all-names ")")
             legacy (with-peer :legacy
                      (fn [host]
@@ -1080,4 +1079,122 @@
                           (stop! host 4)
                           found)))]
         (expect (= (mapv str all-names) legacy))
-        (expect (= (remove waiting-for-host legacy) current)))))
+        (expect (= legacy current)))))
+
+(def ^:private coordination-calls
+  [["read-session" [] ["target" "view" "search"] '(vis/read_session "parent" {:view "blocks" :search "one fact"})
+    {:target "parent" :view "blocks" :search "one fact"} {:view "blocks" :matches []}]
+   ["get-session" [] ["target"] '(vis/get_session) {} nil]
+   ["list-sessions" [] ["search" "cursor" "limit"] '(vis/list_sessions "open" {:cursor "last" :limit 2})
+    {:search "open" :cursor "last" :limit 2} [{:id "next"}]]
+   ["main-agent-instructions" [] [] '(vis/main_agent_instructions) {} {:is_found false}]
+   ["update_goal" ["status"] [] '(vis/update_goal :paused) {:status "paused"} {:goal_status "paused"}]
+   ["session.fold_session" ["key"] ["gist"] '(vis/fold_session ["t1" "t2/i3"] "Keep this.")
+    {:key ["t1" "t2/i3"] :gist "Keep this."} "Folded."]
+   ["council.members" [] ["group_id"] '(council/members) {} [{:session_id "child"}]]
+   ["council.threads" [] ["group_id" "after" "limit"] '(council/threads {:after 5 :limit 1})
+    {:after 5 :limit 1} {:entries [] :after 5 :has_more false}]
+   ["council.publish" ["content"] ["thread_id" "reply_to"] '(council/publish "Checked." {:thread-id 1 :reply_to 3})
+    {:content "Checked." :thread_id 1 :reply_to 3} {:entry_id 4}]
+   ["council.read" [] ["after"] '(council/read {:after 4}) {:after 4} {:entries []}]
+   ["council.get" ["entry_id"] ["group_id"] '(council/get 4 {:group-id "group"})
+    {:entry_id 4 :group_id "group"} {:entry_id 4}]
+   ["council.extend" ["session_id" "iterations"] [] '(council/extend "child" 3)
+    {:session_id "child" :iterations 3} [{:iteration_budget 10}]]
+   ["council.grant" ["session_id" "files"] [] '(council/grant "child" {:write ["src"]})
+    {:session_id "child" :files {:write ["src"]}} [{:files {:write ["src"]}}]]
+   ["council.deny" ["session_id" "reason"] [] '(council/deny "child" "Done.")
+    {:session_id "child" :reason "Done."} [{:status "running"}]]
+   ["council.ask" ["question"] ["reply_timeout_s"] '(council/ask "Ready?" {:reply-timeout-s 2})
+    {:question "Ready?" :reply_timeout_s 2} "Yes."]
+   ["council.ask_budget" ["iterations" "reason"] ["reply_timeout_s"] '(council/ask_budget 2 "Test.")
+    {:iterations 2 :reason "Test."} {:granted true}]
+   ["council.ask_files" ["files" "reason"] [] '(council/ask_files {:read ["test"]} "Check.")
+    {:files {:read ["test"]} :reason "Check."} {:granted true}]
+   ["council.result" ["text"] ["outcome"] '(council/result "Checked." {:outcome "pass"})
+    {:text "Checked." :outcome "pass"} {:text "Checked." :outcome "pass"}]])
+
+(defn- coordination-rows [calls]
+  (mapv (fn [[id required optional]]
+          (assoc (first (service-rows [[id required optional "Run an admitted service."]])) :tool id))
+        calls))
+
+(defdescribe session-coordination
+  (it "uses the declared services with the legacy history, fold, and Council names"
+      (with-worker
+        (fn [host]
+          (hello! host)
+          (bind-tools! host 2 (coordination-rows coordination-calls) [])
+          (eval! host 3 (pr-str (mapv #(nth % 3) coordination-calls)))
+          (doseq [[i [id _ _ _ payload value]] (map-indexed vector coordination-calls)]
+            (check-service! host (inc i) 3 id payload value))
+          (expect (= (mapv peek coordination-calls) (get-in (next-frame! host) [:value :value])))
+          (eval! host 4 "(try (vis/read_session \"unrelated\") (catch clojure.lang.ExceptionInfo e (:code (ex-data e))))")
+          (let [id (inc (count coordination-calls))]
+            (expect (= (service-call id 4 "read-session" {:target "unrelated"}) (next-frame! host)))
+            (host-reply! host {:id id :error {:code "tool_disabled" :message "Read your parent only."}}))
+          (expect (= "tool_disabled" (get-in (next-frame! host) [:value :value])))
+          (stop! host 5))))
+
+  (it "gives typed faults without a reverse call when a service is not available"
+      (with-worker
+        (fn [host]
+          (hello! host)
+          (let [calls '[(council/run ["Check."]) (council/changed {:after 1})
+                        (vis.ui/events "app") (vis.ui/changed "app")
+                        (vis.ui/patch "app" {}) (vis.ui/close "app")]
+                checked (mapv (fn [call]
+                                `(try ~call (catch ~'clojure.lang.ExceptionInfo e# (:code (ex-data e#))))) calls)]
+            (expect (= (vec (repeat (count calls) "unavailable"))
+                       (guest-block! host 2 (pr-str checked)))))
+          (stop! host 3)))))
+
+(def ^:private mcp-tool
+  (first (coordination-rows [["session.mcp_call" ["server"] ["tool" "arguments" "exact"]]])))
+
+(defn- mcp-slots! [host id catalogs]
+  (request! host {:id id :op "bind_data" :slots {:session_mcp_catalogs catalogs}})
+  (expect (= {:id id :value nil} (next-frame! host))))
+
+(defdescribe session-mcp
+  (it "calls the admitted MCP service with exact aliases and a completed Task result"
+      (with-worker
+        (fn [host]
+          (hello! host)
+          (bind-tools! host 2 [mcp-tool] [])
+          (mcp-slots! host 3 {"fixture-server" {:python_name "fixture_server"
+                                                :catalog {:tool {:attributes {"echo_dash" "echo-dash"
+                                                                              "echo_clash" "echo_clash"}}}}})
+          (eval! host 4 (str "(def saved-echo fixture_server/echo_dash) "
+                             "(def reply (saved-echo {:message \"one\"})) "
+                             "(let [catalog (vis/mcp! 'fixture-server) "
+                             "schema (vis/contract 'fixture_server/echo_dash) "
+                             "second (vis/mcp-call 'fixture_server \"echo-clash\" {\"hy-phen\" 1} {:message \"two\"}) "
+                             "page (vis/mcp-prompts 'fixture_server {:cursor \"next\"}) "
+                             "prompt (vis/mcp-prompt 'fixture-server \"greet\" {:message \"hi\"})] "
+                             "[catalog (get schema \"type\") (vis/result reply) (vis/result second) "
+                             "(vis/result page) (vis/result prompt) (vis/cancel reply) "
+                             "(count (:done (vis/wait-first [reply second] 0))) "
+                             "(some #{'fixture_server/echo_clash} (vis/tools))])"))
+          (check-service! host 1 4 "session.mcp_call"
+                          {:server "fixture-server" :tool "echo-dash" :exact true :arguments {:message "one"}} {:content ["one"]})
+          (check-service! host 2 4 "session.mcp_call" {:server "fixture-server"}
+                          {:tools [{:name "echo-dash" :description "Echo the message." :input_schema {:type "object"}}
+                                   {:name "echo-clash"} {:name "echo_clash"}]})
+          (check-service! host 3 4 "session.mcp_call"
+                          {:server "fixture-server" :tool "echo-clash" :arguments {:hy-phen 1 :message "two"}} {:content ["two"]})
+          (check-service! host 4 4 "session.mcp_call"
+                          {:server "fixture-server" :tool "prompts/list" :arguments {:cursor "next"}} {:prompts []})
+          (check-service! host 5 4 "session.mcp_call"
+                          {:server "fixture-server" :tool "prompts/get" :arguments {:name "greet" :arguments {:message "hi"}}} {:messages []})
+          (expect (= [["echo-dash" "echo-clash" "echo_clash"] "object" {:content ["one"]} {:content ["two"]}
+                      {:prompts []} {:messages []} false 2 "fixture_server/echo_clash"]
+                     (get-in (next-frame! host) [:value :value])))
+          (expect (= ["reply" "saved-echo"] (->> (capture! host 5) :omissions keys (map name) sort vec)))
+          (mcp-slots! host 6 {})
+          (expect (= [nil "stale_binding" "unavailable"]
+                     (guest-block! host 7 (str "[(resolve 'fixture_server/echo_dash) "
+                                               "(try (saved-echo) (catch clojure.lang.ExceptionInfo e (:code (ex-data e)))) "
+                                               "(try (vis/mcp-call 'fixture_server \"echo-dash\") "
+                                               "(catch clojure.lang.ExceptionInfo e (:code (ex-data e))))]"))))
+          (stop! host 8)))))

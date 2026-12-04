@@ -2,3 +2,7 @@ Use `(vis/defs)` to list guest definitions or `(vis/defs 'helper)` to show a hel
 Use `(vis/gather #(+ 1 2) #(* 3 4))` to run functions in parallel.
 `vis/session` and `vis/roots` contain the session data and its named workspace paths.
 Call bound tools by their Clojure names. Pass named options in a final keyword map.
+Use `(vis/fold_session key gist)` to fold completed work.
+When bound, use `vis/read_session`, `vis/get_session`, and `vis/list_sessions` for session history.
+For an admitted MCP server, use `(vis/mcp! 'server)` to list tools and bind aliases.
+Use `vis/result` with the reply from `vis/mcp-call`, `vis/mcp-prompts`, or `vis/mcp-prompt`.

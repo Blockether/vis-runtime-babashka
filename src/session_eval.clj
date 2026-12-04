@@ -18,7 +18,8 @@
       (when (seq? form)
         (let [[op name] form]
           (cond (and (symbol? name) (helper-op? op))
-                (let [helper? (or (not= op 'def) (some-> (ns-resolve guest name) deref fn?))]
+                (let [current (some-> (ns-resolve guest name) deref)
+                      helper? (or (not= op 'def) (and (fn? current) (not (:vis/transient-tool (meta current)))))]
                   (swap! history update :helpers
                          (fn [rows]
                            (cond-> (filterv #(not= name (first %)) rows)

@@ -5,6 +5,7 @@
             [com.blockether.svar.core :as svar]
             [com.blockether.vis.contract.wire :as wire]
             [com.blockether.vis.internal.config.core :as config]
+            [com.blockether.vis.internal.foundation.mcp.core :as mcp]
             [com.blockether.vis.internal.gateway.session-runtime-package-test :as fixture]
             [com.blockether.vis.internal.gateway.server :as server]
             [com.blockether.vis.internal.gateway.state :as state]
@@ -60,6 +61,25 @@
               (and (= {"result" "preview stdout" "is_error" false} block)
                    (= {:stdout "preview stdout\n" :value 42 :settled true}
                       (select-keys @outcome [:stdout :value :settled]))) [block @outcome]))
+    (check! "the gateway admits project guidance and applies the history toggle"
+            (= "true tool_disabled"
+               (get (run! (str "(println (contains? (vis/main_agent_instructions) \"is_found\") "
+                               "(try (vis/get_session) "
+                               "(catch clojure.lang.ExceptionInfo e (:code (ex-data e)))))")) "result")))
+    (let [server "preview-fixture"
+          fixture (.getCanonicalPath (io/file "test/resources/mcp/fake_mcp_server.py"))]
+      (try
+        (check! "the session MCP fixture connects"
+                (= [server] (get (mcp/set-session-servers! sid
+                                     {server {"transport" "stdio" "command" "python3"
+                                              "args" [fixture "preview-parity"]}}) "connected")))
+        (check! "the generic adapter supplies MCP catalogs and routes exact calls"
+                (= "true echo: preview"
+                   (get (run! (str "(vis/mcp! 'preview-fixture) "
+                                   "(println (contains? (vis/contract 'preview_fixture/echo) \"properties\") "
+                                   "(get-in (vis/result (preview_fixture/echo {:msg \"preview\"})) "
+                                   "[\"content\" 0 \"text\"]))")) "result")))
+        (finally (mcp/clear-session-servers! sid))))
     (let [before (live-process)
           saved (run! "(def saved 41) (defn answer [] (inc saved))")]
       (check! "definitions stay across blocks"
@@ -119,6 +139,7 @@
         started (promise)
         eval-block @#'process/eval-block!]
     (try
+      (spit (fs/file root "AGENTS.md") "# Fixture workspace\n")
       (fs/create-dirs (fs/parent install))
       (fs/copy-tree source install {:copy-attributes true})
       ;; Use the generic registry path; the pinned gateway still has a bridge for the production ID.

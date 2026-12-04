@@ -92,4 +92,6 @@
                 (fail! "invalid_arguments" "Give an app handle or view ID."))
               (if-let [invoke (admitted "session.attach")]
                 (invoke {"source" (app-source id)})
-                (fail! "tool_not_bound" "The attachment service is not bound."))))))
+                (fail! "tool_not_bound" "The attachment service is not bound.")))))
+  (doseq [member '[events changed patch close]]
+    (intern 'vis.ui member (fn [& _] (fail! "unavailable" "No live app service is bound.")))))
