@@ -1,0 +1,329 @@
+(ns session-worker
+  (:require [cheshire.core :as json]
+            [clojure.string :as str]
+            [session-eval :as guest])
+  (:import [java.io BufferedInputStream BufferedReader ByteArrayOutputStream IOException OutputStream OutputStreamWriter StringReader]
+           [java.net UnixDomainSocketAddress]
+           [java.nio ByteBuffer]
+           [java.nio.channels Channels SocketChannel]
+           [java.nio.charset StandardCharsets]
+           [java.util.concurrent ArrayBlockingQueue TimeUnit]))
+
+(def ^:private ^:const max-frame (* 20 1024 1024))
+
+(def ^:private ^:const max-source 1048576)
+
+(def ^:private ^:const max-id 9007199254740991)
+
+(def ^:private ^:const output-limit (* 64 1024))
+
+(def ^:private ^:const chunk-limit 4096)
+
+(def ^:private ^:const tick-ms 20)
+
+(def ^:private ^:const unwind-ms 150)
+
+(defn- now-ms ^long [] (quot (System/nanoTime) 1000000))
+
+(defn- text-size ^long [^String s] (.codePointCount s 0 (.length s)))
+
+(defn- text-at-most? [x ^long n] (and (string? x) (<= (text-size x) n)))
+
+(defn- name? [x] (and (text-at-most? x 256) (not (str/blank? x))))
+
+(defn- id?
+  [x]
+  (and (integer? x)
+       (let [n (biginteger x)]
+         (and (pos? (.signum n)) (<= (.bitLength n) 53)))))
+
+(defn- fault [code message] {:code code :message message})
+
+(defn- fail! [code message] (throw (ex-info message {:code code})))
+
+(defn- read-frame!
+  [^BufferedInputStream in limit]
+  (let [raw (ByteArrayOutputStream.)]
+    (loop []
+      (let [b (.read in)]
+        (cond
+          (= b -1) (when (pos? (.size raw)) (fail! "invalid_frame" "The last frame has no line feed."))
+          (= b 10) (let [text (str (.decode (.newDecoder StandardCharsets/UTF_8)
+                                            (ByteBuffer/wrap (.toByteArray raw))))
+                         [frame :as frames] (take 2 (json/parsed-seq (StringReader. text)))]
+                     (when-not (and (= 1 (count frames)) (map? frame))
+                       (fail! "invalid_frame" "Send one JSON object on each line."))
+                     frame)
+          (= (.size raw) limit) (fail! "frame_limit" "The frame exceeds the byte limit.")
+          :else (do (.write raw b) (recur)))))))
+
+(defn- frame-bytes [frame]
+  (.getBytes (str (json/generate-string frame) "\n") StandardCharsets/UTF_8))
+
+(defn- write-frame!
+  [^SocketChannel socket frame ^long limit]
+  (let [^bytes raw (frame-bytes frame)
+        raw (if (<= (dec (alength raw)) limit)
+              raw
+              (if-let [id (:id frame)]
+                (frame-bytes {:id id :error (fault "frame_limit" "The reply exceeds the byte limit.")})
+                (fail! "frame_limit" "The output frame exceeds the byte limit.")))
+        buffer (ByteBuffer/wrap raw)]
+    (while (.hasRemaining buffer) (.write socket buffer))))
+
+(defn- send!
+  [{:keys [outbox frame-limit]} frame last?]
+  (when-not (.offer ^ArrayBlockingQueue outbox [frame @frame-limit last?])
+    (fail! "backlog_limit" "The reply queue is full.")))
+
+(defn- reply! [peer id value] (send! peer {:id id :value value} false))
+
+(defn- reject! [peer id code message] (send! peer {:id id :error (fault code message)} false))
+
+(defn- output-buffer
+  [^long limit]
+  (let [limit (min (long output-limit) (long (quot (- limit 2048) 6)))]
+    {:raw (byte-array limit) :limit limit :timed-events (volatile! 0)
+     :end (volatile! 0) :next (volatile! 0) :sent (volatile! 0) :full? (volatile! false)}))
+
+(defn- flush-output!
+  [peer {:keys [block output]}]
+  (let [{:keys [raw end sent]} output
+        from (int @sent)
+        to (int @end)]
+    (when (< from to)
+      (send! peer {:event "output" :block block :stream "stdout"
+                   :data (String. ^bytes raw from (int (- to from)) StandardCharsets/UTF_8)} false)
+      (vreset! sent to))))
+
+(defn- utf8-width ^long [^long b] (cond (< b 0x80) 1 (< b 0xe0) 2 (< b 0xf0) 3 :else 4))
+
+(defn- append-byte!
+  [peer {{:keys [raw limit end next sent full?]} :output :as call} ^long pos ^long b]
+  ;; Only the UTF-8 encoder writes here. Keep the end of the last complete character.
+  (when (= pos (long @end))
+    (let [boundary (+ pos (utf8-width (bit-and b 0xff)))]
+      (vreset! next boundary)
+      (when (> (- boundary (long @sent)) (long chunk-limit)) (flush-output! peer call))
+      (when (> boundary (long limit)) (vreset! full? true))))
+  (when-not @full?
+    (aset-byte ^bytes raw (int pos) (unchecked-byte b))
+    (when (= (inc pos) (long @next)) (vreset! end (inc pos)))
+    true))
+
+(defn- block-writer
+  [{:keys [lock active socket failure] :as peer} id]
+  (let [pos (volatile! 0)
+        append! (fn [^bytes raw ^long off ^long len]
+                  (locking lock
+                    (when-let [call @active]
+                      (when (and (= id (:id call)) (identical? (:thread call) (Thread/currentThread)))
+                        (try (loop [i off]
+                               (when (and (< i (+ off len)) (not @(:full? (:output call)))
+                                          (append-byte! peer call @pos (aget raw i)))
+                                 (vswap! pos #(inc (long %)))
+                                 (recur (inc i))))
+                             (catch Exception e
+                               (reset! failure e)
+                               (.close ^SocketChannel socket)
+                               (throw e)))))))
+        stream (proxy [OutputStream] []
+                 (write
+                   ([x] (if (number? x)
+                          (append! (byte-array [(unchecked-byte x)]) 0 1)
+                          (append! x 0 (alength ^bytes x))))
+                   ([raw off len] (append! raw off len))))]
+    (OutputStreamWriter. stream StandardCharsets/UTF_8)))
+
+(defn- wire-value
+  [value]
+  (let [nodes (volatile! 16384)
+        chars (volatile! max-source)
+        too-large! #(fail! "value_limit" "The value exceeds the session result limit.")]
+    (letfn [(text [x limit]
+              (when (or (not (text-at-most? x limit)) (neg? (vswap! chars - (count x))))
+                (too-large!))
+              x)
+            (encode [x depth]
+              (when (or (> depth 32) (neg? (vswap! nodes dec))) (too-large!))
+              (cond
+                (or (nil? x) (boolean? x)) x
+                (integer? x) (if (<= (- max-id) x max-id) x (too-large!))
+                (number? x) (let [n (double x)] (when (Double/isFinite n) n))
+                (string? x) (text x max-source)
+                (keyword? x) (text (subs (str x) 1) max-source)
+                (or (symbol? x) (char? x) (uuid? x) (var? x)) (text (str x) max-source)
+                (map? x) (do (when (> (count x) 1024) (too-large!))
+                             (reduce-kv (fn [m k v]
+                                          (when-not (or (string? k) (keyword? k) (symbol? k) (number? k))
+                                            (fail! "value_type" "Use strings, names or numbers as result keys."))
+                                          (let [key (text (if (keyword? k) (subs (str k) 1) (str k)) 256)]
+                                            (when (contains? m key)
+                                              (fail! "value_type" "The result keys must be distinct as text."))
+                                            (assoc m key (encode v (inc depth)))))
+                                        {} x))
+                (coll? x) (into [] (map-indexed (fn [i v]
+                                                  (when (= i 1024) (too-large!))
+                                                  (encode v (inc depth)))) x)
+                :else nil))]
+      (encode value 0))))
+
+(defn- guest-error
+  [code e]
+  (let [message (ex-message e)
+        ^String message (if (str/blank? message) "The evaluation failed." message)]
+    (fault code
+           (subs message 0 (.offsetByCodePoints message 0 (min 4096 (text-size message)))))))
+
+(defn- finish-eval!
+  [{:keys [active closing] :as peer} {:keys [id output interrupted]} result]
+  (flush-output! peer @active)
+  (let [value (if interrupted {:error (:error interrupted) :settled false} (assoc result :settled true))
+        value (assoc value :stdout (String. ^bytes (:raw output) (int 0) (int @(:end output)) StandardCharsets/UTF_8))]
+    (reset! active nil)
+    (send! peer {:id id :value value} (and @closing (nil? (:stop-id @closing))))))
+
+(defn- run-block
+  [{:keys [guest] :as peer} id source]
+  (with-open [out (block-writer peer id)]
+    (binding [*out* out *err* out *in* (BufferedReader. (StringReader. "")) *ns* guest]
+      (let [result (try {:value (guest/read-block guest source
+                                                  #(let [value (eval %)] (.flush out) value))}
+                        (catch Throwable e {:error (guest-error "eval_error" e)}))]
+        (if (:error result)
+          result
+          (try (update result :value wire-value)
+               (catch Throwable e {:error (guest-error (or (:code (ex-data e)) "value_type") e)})))))))
+
+(defn- evaluate!
+  [{:keys [lock active socket failure] :as peer} id source]
+  (try (let [result (run-block peer id source)]
+         (locking lock
+           (when (= id (:id @active)) (finish-eval! peer @active result))))
+       (catch Throwable e
+         (reset! failure e)
+         (.close ^SocketChannel socket))))
+
+(defn- interrupt!
+  [{:keys [active closing]} error stop-id]
+  (let [call @active]
+    (reset! closing {:stop-id stop-id})
+    (swap! active assoc :interrupted {:error error :until (+ (now-ms) (long unwind-ms))})
+    (.interrupt ^Thread (:thread call))))
+
+(defn- tick!
+  [{:keys [lock active] :as peer}]
+  (locking lock
+    (when-let [{:keys [interrupted deadline output] :as call} @active]
+      (let [now (now-ms)]
+        (cond
+          interrupted (when (>= now (long (:until interrupted))) (finish-eval! peer call nil))
+          (and deadline (>= now (long deadline))) (interrupt! peer (fault "timeout" "The block exceeded its time limit.") nil)
+          (and (< (long @(:sent output)) (long @(:end output))) (< (long @(:timed-events output)) 128))
+          (do (flush-output! peer call) (vswap! (:timed-events output) #(inc (long %)))))))))
+
+(defn- writer-loop!
+  [{:keys [^SocketChannel socket ^ArrayBlockingQueue outbox failure] :as peer}]
+  (try (loop []
+         (tick! peer)
+         (if-let [[frame limit last?] (.poll outbox tick-ms TimeUnit/MILLISECONDS)]
+           (do (write-frame! socket frame limit)
+               (when-not last? (recur)))
+           (recur)))
+       (catch InterruptedException _ nil)
+       (catch IOException _ nil)
+       (catch Throwable e (reset! failure e))
+       (finally (.close socket))))
+
+(defn- daemon-thread
+  [name run]
+  (doto (Thread. ^Runnable run ^String name) (.setDaemon true)))
+
+(defn- valid-limits?
+  [x ^long depth]
+  (and (<= depth 32)
+       (cond (map? x) (and (<= (count x) 1024)
+                           (every? (fn [[k v]] (and (text-at-most? k 256) (valid-limits? v (inc depth)))) x))
+             (vector? x) (and (<= (count x) 1024) (every? #(valid-limits? % (inc depth)) x))
+             (string? x) (text-at-most? x max-source)
+             :else (or (number? x) (boolean? x) (nil? x)))))
+
+(defn- request!
+  [{:keys [active closing ready? frame-limit] :as peer}
+   {:strs [id op role protocol_version limits block source call] :as request}]
+  (let [keys? #(= (set (keys request)) %)
+        limits? (and (map? limits) (valid-limits? limits 0))
+        bad! #(reject! peer id "invalid_request" %)]
+    (cond
+      @closing (reject! peer id "worker_closing" "The session worker is closing.")
+      (= op "hello")
+      (let [limit (get limits "frame_bytes" max-frame)]
+        (if (and (not @ready?) (= role "session") (= protocol_version 1) limits?
+                 (keys? #{"op" "id" "protocol_version" "role" "limits"})
+                 (integer? limit) (<= 4096 limit max-id))
+          (do (reset! frame-limit (min limit max-frame))
+              (reset! ready? true)
+              (reply! peer id {:protocol_version 1 :capabilities []}))
+          (bad! "Start with a session protocol version 1 handshake.")))
+      (not @ready?) (bad! "Send hello before a session request.")
+      (= op "eval")
+      (let [ms (get limits "timeout_ms")]
+        (cond
+          (not (and (keys? #{"op" "id" "block" "source" "limits"}) (name? block)
+                    (text-at-most? source max-source) limits?
+                    (or (not (contains? limits "timeout_ms")) (id? ms))))
+          (bad! "Give a block name, source and valid limits.")
+          @active (reject! peer id "worker_busy" "The worker already has an active block.")
+          :else (let [thread (daemon-thread "session-eval" #(evaluate! peer id source))]
+                  (reset! active {:id id :block block :output (output-buffer @frame-limit)
+                                  :deadline (when ms (+ (now-ms) (long ms))) :thread thread})
+                  (.start thread))))
+      (= op "cancel")
+      (cond
+        (not (and (keys? #{"op" "id" "call"}) (or (name? call) (id? call))))
+        (bad! "Give the call ID to cancel.")
+        (not= call (:block @active)) (reject! peer id "unknown_call" "The call is not active.")
+        ;; Set the cancellation state under the same lock as the eval reply.
+        :else (do (reply! peer id nil)
+                  (interrupt! peer (fault "cancelled" "The block was cancelled.") nil)))
+      (= op "stop")
+      (if (keys? #{"op" "id"})
+        (do (if @active
+              (do (interrupt! peer (fault "stopped" "The session worker stopped.") id)
+                  (finish-eval! peer @active nil))
+              (reset! closing {:stop-id id}))
+            (send! peer {:id id :value nil} true))
+        (bad! "Send stop without additional fields."))
+      :else (reject! peer id "unsupported" "The session worker does not support this operation."))))
+
+(defn- dispatch!
+  [{:keys [lock] :as peer} frame]
+  (locking lock (request! peer frame)))
+
+(defn- serve!
+  [^String path]
+  (with-open [socket (SocketChannel/open (UnixDomainSocketAddress/of path))
+              in (BufferedInputStream. (Channels/newInputStream socket))]
+    (let [guest (create-ns 'vis.session)
+          peer {:socket socket :guest guest :lock (Object.) :active (atom nil) :closing (atom nil)
+                :ready? (atom false) :frame-limit (atom max-frame) :outbox (ArrayBlockingQueue. 64)
+                :failure (atom nil)}
+          writer (daemon-thread "session-writer" #(writer-loop! peer))]
+      (binding [*ns* guest] (refer 'clojure.core))
+      (.start writer)
+      (try (loop [last-id 0]
+             (when-let [frame (read-frame! in @(:frame-limit peer))]
+               (let [{:strs [id op]} frame]
+                 (when-not (and (id? id) (> id last-id) (name? op))
+                   (fail! "invalid_frame" "Send a request with an increasing ID and an operation."))
+                 (dispatch! peer frame)
+                 (recur id))))
+           (catch IOException e (when (.isOpen socket) (throw e)))
+           (finally
+             (.close socket)
+             (.interrupt writer)
+             (when-let [thread (:thread @(:active peer))] (.interrupt ^Thread thread))
+             (.join writer unwind-ms)))
+      (when-let [error @(:failure peer)] (throw error)))))
+
+(serve! (first *command-line-args*))

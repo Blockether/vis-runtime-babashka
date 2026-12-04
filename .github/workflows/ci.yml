@@ -35,22 +35,22 @@ jobs:
           ./build-package "$platform" "$package"
           test -f "$package/vis-runtime.json"
           test -x "$package/bb"
-          "$package/bb" --config bb-test.edn test
-      - name: Validate the descriptor against the pinned Vis schema
+          VIS_SESSION_TEST_FRAMES="$RUNNER_TEMP/session-frames.jsonl" "$package/bb" --config bb-test.edn test
+      - name: Validate the descriptor and session frames against the pinned Vis schemas
         if: runner.os == 'Linux'
         run: |
           upstream="$(cat UPSTREAM)"
           [[ "$upstream" =~ ^[0-9a-f]{40}$ ]]
           schema="$RUNNER_TEMP/vis-schema"
           mkdir "$schema"
-          for name in common runtime-package; do
+          for name in common extension runtime-package runtime-protocol; do
             curl --retry 3 -fsSL \
               "https://raw.githubusercontent.com/Blockether/vis/$upstream/packages/vis-contract/resources/vis-contract/schema/$name.json" \
               -o "$schema/$name.json"
           done
           python3 -m venv "$RUNNER_TEMP/schema-venv"
           "$RUNNER_TEMP/schema-venv/bin/python" -m pip install 'jsonschema==4.26.0'
-          "$RUNNER_TEMP/schema-venv/bin/python" - "$schema" "$RUNNER_TEMP/vis-babashka-package/vis-runtime.json" <<'PY'
+          "$RUNNER_TEMP/schema-venv/bin/python" - "$schema" "$RUNNER_TEMP/vis-babashka-package/vis-runtime.json" "$RUNNER_TEMP/session-frames.jsonl" <<'PY'
           import json
           import sys
           from pathlib import Path
@@ -59,11 +59,21 @@ jobs:
           from referencing import Registry, Resource
 
           directory = Path(sys.argv[1])
-          schema = json.loads((directory / "runtime-package.json").read_text())
-          common = json.loads((directory / "common.json").read_text())
-          registry = Registry().with_resource(common["$id"], Resource.from_contents(common))
-          Draft202012Validator.check_schema(schema)
-          Draft202012Validator(schema, registry=registry).validate(json.loads(Path(sys.argv[2]).read_text()))
+          schemas = {path.stem: json.loads(path.read_text()) for path in directory.glob("*.json")}
+          registry = Registry().with_resources(
+              (schema["$id"], Resource.from_contents(schema)) for schema in schemas.values()
+          )
+          package = schemas["runtime-package"]
+          protocol = schemas["runtime-protocol"]
+          for schema in (package, protocol):
+              Draft202012Validator.check_schema(schema)
+          Draft202012Validator(package, registry=registry).validate(json.loads(Path(sys.argv[2]).read_text()))
+          frames = Path(sys.argv[3]).read_text().splitlines()
+          assert frames, "No session frames to validate."
+          for line in frames:
+              definition, frame = json.loads(line)
+              ref = {"$ref": f"{protocol['$id']}#/$defs/{definition}"}
+              Draft202012Validator(ref, registry=registry).validate(frame)
           PY
       - name: Verify the release pin for each platform
         if: runner.os == 'Linux'
