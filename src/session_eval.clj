@@ -5,30 +5,38 @@
 ;; Keep the read order of the legacy worker. It ships without this file.
 (def ^:private eof (Object.))
 
+(defn helper-op? [op] (contains? '#{def defn defn- defmacro} op))
+
+(defn dependency-op? [op] (contains? '#{require import refer alias use declare} op))
+
 (defn eval-form
-  "Keep the source of a named helper for the local inventory."
-  [guest form]
+  "Keep dependencies and helper forms in the legacy checkpoint order."
+  [guest history form]
   (if (and (seq? form) (= 'do (first form)))
-    (reduce (fn [_ child] (eval-form guest child)) nil (rest form))
+    (reduce (fn [_ child] (eval-form guest history child)) nil (rest form))
     (let [value (eval form)]
       (when (seq? form)
         (let [[op name] form]
-          (when (and (symbol? name) (contains? '#{def defn defn- defmacro} op))
-            (when-let [v (get (ns-interns guest) name)]
-              (if (or (not= op 'def) (fn? @v))
-                (alter-meta! v assoc ::source form)
-                (alter-meta! v dissoc ::source))))))
+          (cond (and (symbol? name) (helper-op? op))
+                (let [helper? (or (not= op 'def) (some-> (ns-resolve guest name) deref fn?))]
+                  (swap! history update :helpers
+                         (fn [rows]
+                           (cond-> (filterv #(not= name (first %)) rows)
+                             helper? (conj [name form])))))
+                (dependency-op? op)
+                (swap! history update :dependencies #(if (some #{form} %) % (conj % form))))))
       value)))
 
 (defn definitions
   "List guest names or show the source of a named helper."
-  [guest host-slots target]
-  (let [owned (apply dissoc (ns-interns guest) (map symbol (keys host-slots)))
-        row (fn [[sym v]] {"name" (str sym) "kind" (if (::source (meta v)) "helper" "value")})]
+  [guest history excluded target]
+  (let [owned (apply dissoc (ns-interns guest) excluded)
+        forms (into {} (:helpers @history))
+        row (fn [[sym _]] {"name" (str sym) "kind" (if (contains? forms sym) "helper" "value")})]
     (if (nil? target)
       (mapv row (sort-by key owned))
       (when-let [entry (find owned (symbol (str target)))]
-        (if-let [source (::source (meta (val entry)))] (pr-str source) (row entry))))))
+        (if-let [source (get forms (key entry))] (pr-str source) (row entry))))))
 
 (defn read-block
   "Read and consume each form in order. Return the last result."

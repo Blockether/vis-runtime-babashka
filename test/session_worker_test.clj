@@ -10,7 +10,8 @@
            [java.net StandardProtocolFamily UnixDomainSocketAddress]
            [java.nio ByteBuffer]
            [java.nio.channels Channels ServerSocketChannel SocketChannel]
-           [java.nio.charset StandardCharsets]))
+           [java.nio.charset StandardCharsets]
+           [java.util Base64]))
 
 (defn- awaited!
   [task]
@@ -19,16 +20,17 @@
          result)
        (finally (future-cancel task))))
 
-(defn- with-worker
-  [test!]
+(defn- with-peer
+  [legacy? test!]
   (let [dir (fs/create-temp-dir {:dir "/tmp" :prefix "vis-bb-"})
         path (str (fs/path dir "s"))
-        root (str (fs/absolutize "src"))
-        exe (-> (ProcessHandle/current) .info .command (.orElse nil) fs/absolutize str)]
+        exe (-> (ProcessHandle/current) .info .command (.orElse nil) fs/absolutize str)
+        root (if legacy? (str (fs/parent exe)) (str (fs/absolutize "src")))
+        file (if legacy? "worker.clj" "session_worker.clj")
+        argv [exe "--config" (str root "/bb.edn") "--classpath" root (str root "/" file) path]]
     (try (with-open [server (ServerSocketChannel/open StandardProtocolFamily/UNIX)]
            (.bind server (UnixDomainSocketAddress/of path))
-           (let [worker (process/process [exe "--config" (str root "/bb.edn") "--classpath" root
-                                          (str root "/session_worker.clj") path]
+           (let [worker (process/process (cond-> argv legacy? (conj "fixture"))
                                          {:dir (str dir) :out :string :err :string})]
              (try (with-open [socket (awaited! (future (.accept server)))
                               in (io/reader (Channels/newInputStream socket) :encoding "UTF-8")]
@@ -39,6 +41,8 @@
                     (throw e))
                   (finally (process/destroy-tree worker)))))
          (finally (fs/delete-tree dir)))))
+
+(defn- with-worker [test!] (with-peer false test!))
 
 (defn- record!
   [definition frame]
@@ -54,7 +58,7 @@
 
 (defn- request!
   [host frame]
-  (when (#{"hello" "eval" "stop" "cancel" "bind_tools" "bind_data"} (:op frame))
+  (when (#{"hello" "eval" "stop" "cancel" "bind_tools" "bind_data" "capture" "restore"} (:op frame))
     (record! (str (:op frame) "_request") frame))
   (raw! host (str (json/generate-string frame) "\n")))
 
@@ -62,10 +66,12 @@
   [{:keys [^BufferedReader in]}]
   (when-let [line (awaited! (future (.readLine in)))]
     (let [{:keys [event op error value] :as frame} (json/parse-string-strict line true)]
-      (record! (cond event "output_event" op "host_call_request" error "error" :else "reply") frame)
+      (record! (cond event "output_event" op "host_call_request" error "error" :else "reply")
+               (if (and (map? value) (contains? value :inventory)) (assoc frame :value nil) frame))
       (when (map? value)
         (cond (contains? value :settled) (record! "eval_result" value)
-              (contains? value :protocol_version) (record! "hello_result" value)))
+              (contains? value :protocol_version) (record! "hello_result" value)
+              (contains? value :inventory) (record! "capture_result" value)))
       frame)))
 
 (defn- hello!
@@ -469,3 +475,182 @@
           (raw! host (apply str (repeat 2049 "é")))
           (expect (nil? (next-frame! host)))
           (expect (str/includes? (:err (awaited! (future @worker))) "The frame exceeds the byte limit."))))))
+
+(defn- state-request!
+  [host frame]
+  (request! host frame)
+  (let [reply (next-frame! host)]
+    (expect (= (:id frame) (:id reply)))
+    reply))
+
+(defn- capture! [host id] (:value (state-request! host {:id id :op "capture"})))
+
+(defn- restore! [host id state]
+  (state-request! host (assoc (select-keys state [:source :values]) :id id :op "restore")))
+
+(defn- encode-text [^String text] (.encodeToString (Base64/getEncoder) (.getBytes text StandardCharsets/UTF_8)))
+
+(defn- decode-text [^String text] (String. (.decode (Base64/getDecoder) text) StandardCharsets/UTF_8))
+
+(defn- guest-block! [host id source]
+  (eval! host id source)
+  (let [{:keys [error value settled]} (:value (second (eval-result! host)))]
+    (expect (true? settled))
+    (expect (nil? error))
+    value))
+
+(defn- legacy-request!
+  [{:keys [^BufferedReader in] :as host} id op code]
+  (raw! host (str (json/generate-string {:id id :op op :session "fixture" :code code}) "\n"))
+  (let [{:keys [error value] :as reply} (json/parse-string-strict (awaited! (future (.readLine in))) true)]
+    (expect (= id (:id reply)))
+    (expect (nil? error))
+    value))
+
+(defn- legacy-hello!
+  [host]
+  (expect (= {:protocol 3 :sdk 2 :capture_codec "json"}
+             (select-keys (legacy-request! host 1 "install_runtime" nil) [:protocol :sdk :capture_codec])))
+  ;; The packaged legacy SDK is loaded by worker.clj. The bootstrap is only an acknowledgement here.
+  (expect (nil? (legacy-request! host 2 "install_sdk" {:source "nil"}))))
+
+(defn- portable-values [state] (update state :values #(update-vals % (fn [s] (json/parse-string-strict (decode-text s) true)))))
+
+(def ^:private checkpoint-cases
+  [{:fixture "legacy-helpers.json"
+    :setup (str "(require '[clojure.string :as s]) (require '[clojure.string :as s])"
+                " (declare present) (def z 6) (defn late [] 0)"
+                " (defn present [n] (s/upper-case (str (* z n))))"
+                " (defn late [] (present 7)) (def discard (constantly nil)) nil")
+    :recover "(late)" :expected "42"}
+   {:fixture "legacy-values.json"
+    :setup (str "(def tagged [nil true -7 9007199254740992 4N 2/3 1.50M -0.0 :a/b 'x/y \\x"
+                " #uuid \"00112233-4455-6677-8899-aabbccddeeff\" #inst \"2000-01-01\""
+                " {:x (list 1 2)} #{:only} (with-meta [1] {:doc \"yes\"}) \"é/😀\\u001b\\\\uABCD\"])"
+                " (def no-nan ##NaN) (def no-regex #\"x\") (def no-seq (range 3))"
+                " (defn rx [] #\"a+\") nil")
+    :recover "[(= 2/3 (nth tagged 5)) (= {:doc \"yes\"} (meta (nth tagged 15))) (re-matches (rx) \"aaa\")]"
+    :expected [true true "aaa"]}])
+
+;; Record the protocol 3 payload and the value blobs as stored by Vis.
+(defn- fixture-state
+  [fixture]
+  (json/parse-string-strict (slurp (fs/file "test" "fixtures" fixture)) true))
+
+(defdescribe checkpoint-compatibility
+  (it "exchanges checkpoints with the packaged protocol 3 worker in both directions"
+      (doseq [{:keys [fixture setup recover expected]} checkpoint-cases]
+        (let [expected-state (fixture-state fixture)
+              legacy (with-peer true
+                       (fn [host]
+                         (legacy-hello! host)
+                         (expect (= {:stdout ""} (legacy-request! host 3 "run_block" setup)))
+                         (legacy-request! host 4 "capture" nil)))
+              new (with-worker
+                    (fn [host]
+                      (hello! host)
+                      (guest-block! host 2 setup)
+                      (let [state (capture! host 3)]
+                        (stop! host 4)
+                        state)))]
+          (expect (= (:legacy expected-state) (update legacy :values #(update-vals % json/generate-string))))
+          (expect (= (:state expected-state) new))
+          (expect (= legacy (portable-values new)))
+          (with-worker
+            (fn [host]
+              (hello! host)
+              (expect (= {:id 2 :value nil} (restore! host 2 (assoc (:state expected-state) :source (:source legacy)))))
+              (expect (= expected (guest-block! host 3 recover)))
+              (expect (= expected (guest-block! host 4 recover)))
+              (expect (= (select-keys new [:source :values]) (select-keys (capture! host 5) [:source :values])))
+              (stop! host 6)))
+          (with-peer true
+            (fn [host]
+              (legacy-hello! host)
+              (expect (nil? (legacy-request! host 3 "restore" (select-keys (portable-values new) [:source :values]))))
+              (expect (= {:stdout (str (pr-str expected) "\n")}
+                         (legacy-request! host 4 "run_block" (str "(prn " recover ")"))))
+              (expect (= (select-keys legacy [:source :values])
+                         (select-keys (legacy-request! host 5 "capture" nil) [:source :values])))))))))
+
+(defdescribe checkpoint-state
+  (it "keeps bound slots and SDK names out of capture and does not restore over slots"
+      (with-worker
+        (fn [host]
+          (hello! host)
+          (expect (= {:id 2 :value nil} (state-request! host {:id 2 :op "bind_data" :slots {"slot" "host"}})))
+          (bind-tools! host 3 [echo-tool] [])
+          (guest-block! host 4 "(defn lookup [] slot) (def ordinary 7) nil")
+          (let [state (capture! host 5)
+                source (:source state)]
+            (expect (= {:lookup "helper" :ordinary "value"} (:inventory state)))
+            (expect (= {:ordinary (encode-text "7")} (:values state)))
+            (expect (= {} (:omissions state)))
+            (expect (= {:id 6 :value nil}
+                       (restore! host 6 {:values {"slot" (encode-text "\"old\"")}
+                                         :source (str/replace source "lookup" "slot")})))
+            (expect (= "host" (guest-block! host 7 "(lookup)")))
+            (expect (= state (capture! host 8))))
+          (stop! host 9))))
+
+  (it "rejects malformed restore data before installing any of it and stays usable"
+      (with-worker
+        (fn [host]
+          (hello! host)
+          (doseq [[idx state] (map-indexed vector [{:values {:a (encode-text "5") :b "A=="}}
+                                                   {:values {:a (encode-text "5") :b (encode-text "1 2")}}
+                                                   {:values {:a (encode-text "5") :b (encode-text "{\"type\":\"character\",\"value\":\"\"}")}}
+                                                   {:values {:a (encode-text "5")} :source "{\"forms\":[true]}"}])]
+            (expect (= "invalid_state" (get-in (restore! host (+ 2 idx) state) [:error :code]))))
+          (expect (= {} (:values (capture! host 6))))
+          (expect (= {:id 7 :value nil} (restore! host 7 {:values {:a (encode-text "null")}})))
+          (expect (= {:a (encode-text "null")} (:values (capture! host 8))))
+          (stop! host 9))))
+
+  (it "retires a worker when checked source fails during replay"
+      (with-worker
+        (fn [host]
+          (hello! host)
+          (guest-block! host 2 "(def a 5) (defn uses-a [] a) nil")
+          (let [state (capture! host 3)]
+            (expect (= "restore_failed" (get-in (restore! host 4 (update state :source str/replace "\"a\"" "\"missing-name\"")) [:error :code]))))
+          (expect (nil? (next-frame! host)))
+          (exit! host))))
+
+  (it "refuses capture and restore while an eval is active without changing cancellation order"
+      (with-worker
+        (fn [host]
+          (hello! host)
+          (eval! host 2 "(println \"ready\") (Thread/sleep 60000)")
+          (expect (= (output 2 "ready\n") (next-frame! host)))
+          (expect (= "worker_busy" (get-in (state-request! host {:id 3 :op "capture"}) [:error :code])))
+          (expect (= "worker_busy" (get-in (restore! host 4 {:values {}}) [:error :code])))
+          (request! host {:id 5 :op "cancel" :call "block-2"})
+          (expect (= {:id 5 :value nil} (next-frame! host)))
+          (expect (= false (get-in (next-frame! host) [:value :settled])))
+          (expect (nil? (next-frame! host)))
+          (exit! host))))
+
+  (it "reports oversized state instead of emitting a partial capture or installing a partial restore"
+      (with-worker
+        (fn [host]
+          (hello! host {:frame_bytes 4096})
+          (guest-block! host 2 "(def a (.repeat \"x\" 3100)) nil")
+          (expect (= "frame_limit" (get-in (state-request! host {:id 3 :op "capture"}) [:error :code])))
+          (expect (= 3100 (guest-block! host 4 "(count a)")))
+          (stop! host 5)))
+      (with-worker
+        (fn [host]
+          (hello! host)
+          ;; These requests intentionally exceed field bounds. Do not record them as schema fixtures.
+          (doseq [[id field value code] [[2 :source (.repeat "x" 1048577) "source_limit"]
+                                         [3 :values {:x (.repeat "A" 16777220)} "value_limit"]
+                                         [4 :values (into {} (map #(vector (str "x" %) "MA==")) (range 1025)) "entry_limit"]]]
+            (raw! host (str (json/generate-string (assoc {:op "restore" :id id :values {}} field value)) "\n"))
+            (expect (= code (get-in (next-frame! host) [:error :code]))))
+          (expect (= {} (:values (capture! host 5))))
+          (guest-block! host 6 "(def a (.repeat \"x\" 12582912)) nil")
+          (expect (= "value_limit" (get-in (state-request! host {:id 7 :op "capture"}) [:error :code])))
+          (guest-block! host 8 "(ns-unmap *ns* 'a) (dotimes [n 1025] (intern *ns* (symbol (str \"v\" n)) n)) nil")
+          (expect (= "entry_limit" (get-in (state-request! host {:id 9 :op "capture"}) [:error :code])))
+          (stop! host 10)))))

@@ -1,6 +1,7 @@
 (ns session-worker
   (:require [cheshire.core :as json]
             [clojure.string :as str]
+            [session-checkpoint :as checkpoint]
             [session-eval :as guest]
             [session-sdk :as sdk]
             [vis])
@@ -48,20 +49,29 @@
 (defn- fail! [code message] (throw (ex-info message {:code code})))
 
 (defn- read-frame!
-  [^BufferedInputStream in limit]
-  (let [raw (ByteArrayOutputStream.)]
+  [^BufferedInputStream in ^long limit]
+  (let [raw (ByteArrayOutputStream.)
+        chunk (byte-array 8192)]
     (loop []
-      (let [b (.read in)]
+      (.mark in (alength chunk))
+      (let [n (.read in chunk)
+            lf (long (if (pos? n) (.indexOf (String. chunk 0 n StandardCharsets/ISO_8859_1) 10) -1))
+            bytes (long (if (neg? lf) n lf))]
         (cond
-          (= b -1) (when (pos? (.size raw)) (fail! "invalid_frame" "The last frame has no line feed."))
-          (= b 10) (let [text (str (.decode (.newDecoder StandardCharsets/UTF_8)
-                                            (ByteBuffer/wrap (.toByteArray raw))))
-                         [frame :as frames] (take 2 (json/parsed-seq (StringReader. text)))]
-                     (when-not (and (= 1 (count frames)) (map? frame))
-                       (fail! "invalid_frame" "Send one JSON object on each line."))
-                     frame)
-          (= (.size raw) limit) (fail! "frame_limit" "The frame exceeds the byte limit.")
-          :else (do (.write raw b) (recur)))))))
+          (= n -1) (when (pos? (.size raw)) (fail! "invalid_frame" "The last frame has no line feed."))
+          (> (+ (.size raw) bytes) limit) (fail! "frame_limit" "The frame exceeds the byte limit.")
+          :else (do (.write raw chunk 0 bytes)
+                    (if (neg? lf)
+                      (recur)
+                      (do (when (< (inc lf) n)
+                            (.reset in)
+                            (.skipNBytes in (inc lf)))
+                          (let [text (str (.decode (.newDecoder StandardCharsets/UTF_8)
+                                                   (ByteBuffer/wrap (.toByteArray raw))))
+                                [frame :as frames] (take 2 (json/parsed-seq (StringReader. text)))]
+                            (when-not (and (= 1 (count frames)) (map? frame))
+                              (fail! "invalid_frame" "Send one JSON object on each line."))
+                            frame)))))))))
 
 (defn- frame-bytes [frame]
   (.getBytes (str (json/generate-string frame) "\n") StandardCharsets/UTF_8))
@@ -234,16 +244,22 @@
     (drain! peer (fault "no_active_block" "The block has ended."))
     (send! peer {:id id :value value} (and @closing (nil? (:stop-id @closing))))))
 
+(defn- excluded-names
+  [{:keys [guest slots tools]}]
+  (into (set (map symbol (keys @slots)))
+        (keep (fn [{[space member] :target}] (when (= (ns-name guest) space) member)))
+        (vals @tools)))
+
 (defn- run-block
-  [{:keys [guest slots] :as peer} id source]
+  [{:keys [guest history slots] :as peer} id source]
   (with-open [^OutputStreamWriter out (block-writer peer id)]
     (let [host-slots @slots
           {:keys [session roots]} (sdk/context host-slots)]
       (binding [*out* out *err* out *in* (BufferedReader. (StringReader. "")) *ns* guest
                 *block-id* id vis/session session vis/roots roots
-                vis/*definitions* (partial guest/definitions guest host-slots)]
+                vis/*definitions* (partial guest/definitions guest history (excluded-names peer))]
         (let [result (try {:value (guest/read-block guest source
-                                                    #(let [value (guest/eval-form guest %)] (.flush out) value))}
+                                                    #(let [value (guest/eval-form guest history %)] (.flush out) value))}
                           (catch Throwable e {:error (guest-error "eval_error" e)}))]
           (if (:error result)
             result
@@ -353,6 +369,31 @@
       (swap! pending dissoc id)
       (deliver result frame))))
 
+(defn- state!
+  [{:keys [guest history active closing frame-limit] :as peer} id op request]
+  (let [capture? (= op "capture")
+        fields (set (keys request))
+        valid? (if capture? (= fields #{"id" "op"})
+                   (or (= fields #{"id" "op" "values"})
+                       (and (= fields #{"id" "op" "values" "source"}) (string? (get request "source")))))]
+    (cond
+      @active (reject! peer id "worker_busy" "Use checkpoints between blocks.")
+      (not valid?) (reject! peer id "invalid_state" "Give a checkpoint request with the correct fields.")
+      :else (try (let [excluded (excluded-names peer)]
+                   (if capture?
+                     (reply! peer id (checkpoint/capture guest history excluded @frame-limit))
+                     (let [prepared (checkpoint/prepare-restore (get request "source") (get request "values") excluded)]
+                       (try (checkpoint/restore! guest history prepared)
+                            (catch Throwable _
+                              ;; A helper can fail after changing state. Do not admit another block.
+                              (reset! closing {})
+                              (fail! "restore_failed" "Checkpoint replay failed. Start a fresh worker.")))
+                       (reply! peer id nil))))
+                 (catch Exception e
+                   (send! peer {:id id :error (fault (or (:code (ex-data e)) "capture_failed")
+                                                     (if (:code (ex-data e)) (ex-message e)
+                                                         "The checkpoint could not be captured."))} (some? @closing)))))))
+
 (defn- request!
   [{:keys [active closing ready? frame-limit] :as peer}
    {:strs [id op role protocol_version limits block source call] :as request}]
@@ -372,6 +413,7 @@
           (bad! "Start with a session protocol version 1 handshake.")))
       (not @ready?) (bad! "Send hello before a session request.")
       (#{"bind_tools" "bind_data"} op) (bind! peer id op request)
+      (#{"capture" "restore"} op) (state! peer id op request)
       (= op "eval")
       (let [ms (get limits "timeout_ms")]
         (cond
@@ -415,9 +457,12 @@
           peer {:socket socket :guest guest :lock lock :active (atom nil) :closing (atom nil)
                 :ready? (atom false) :frame-limit (atom max-frame) :outbox (ArrayBlockingQueue. 64)
                 :tools (atom {}) :slots (atom {}) :pending (atom {}) :reverse-id (atom 0)
+                :history (atom {:helpers [] :dependencies []})
                 :failure (atom nil)}
           writer (daemon-thread "session-writer" #(writer-loop! peer))]
-      (binding [*ns* guest] (refer 'clojure.core))
+      (binding [*ns* guest]
+        (refer 'clojure.core)
+        (alias 'vis 'vis))
       (.start writer)
       (try (loop [last-id 0]
              (when-let [frame (read-frame! in @(:frame-limit peer))]
