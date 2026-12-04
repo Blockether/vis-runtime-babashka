@@ -1266,6 +1266,27 @@
                        (guest-block! host 2 (pr-str checked)))))
           (stop! host 3)))))
 
+(def ^:private task-calls
+  [["council.run" ["tasks"] [] '(council/run ["Check."]) {:tasks ["Check."]} [{:id "a1"}]]
+   ["council.changed" [] ["after"] '(council/changed {:after 1}) {:after 1} {:entries []}]])
+
+(defdescribe session-council-tasks
+  (it "binds the Council Task services of the host and gives the fault back after their removal"
+      (with-worker
+        (fn [host]
+          (hello! host)
+          (bind-tools! host 2 (coordination-rows task-calls) [])
+          (eval! host 3 (pr-str (mapv #(nth % 3) task-calls)))
+          (doseq [[i [id _ _ _ payload value]] (map-indexed vector task-calls)]
+            (check-service! host (inc i) 3 id payload value))
+          (expect (= (mapv peek task-calls) (get-in (next-frame! host) [:value :value])))
+          (bind-tools! host 4 [] (mapv first task-calls))
+          (expect (= ["unavailable" "unavailable"]
+                     (guest-block! host 5 (str "[(try (council/run [\"Check.\"]) (catch clojure.lang.ExceptionInfo e (:code (ex-data e))))"
+                                               " (try (council/changed {:after 1}) (catch clojure.lang.ExceptionInfo e (:code (ex-data e))))]"))))
+          (bind-tools! host 6 (coordination-rows task-calls) [])
+          (stop! host 7)))))
+
 (def ^:private mcp-tool
   (first (coordination-rows [["session.mcp_call" ["server"] ["tool" "arguments" "exact"]]])))
 
