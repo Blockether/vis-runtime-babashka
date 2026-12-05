@@ -1,0 +1,7 @@
+{:settings "babashka/bb.edn"
+ :source-directory "babashka/src"
+ :shared-paths "{:paths [\"src\" \"../shared\"]}"
+ :source-paths ["src"]
+ :dependency-config {:paths ["src"]
+                     :mvn/repos {"central" {:url "https://repo.maven.apache.org/maven2/"}}
+                     :deps {org.clojure/data.csv {:mvn/version "1.1.0"}}}}

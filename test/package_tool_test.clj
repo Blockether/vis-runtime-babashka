@@ -207,3 +207,12 @@
         (expect (= "Cannot bind local function context."
                    (try (bindings/bind! (str *root*) locator {"context" {"handler" "context"}} {})
                         (catch Exception e (ex-message e))))))))
+
+(defdescribe extension-sdk-service-catalog
+  (it "names every service that the SDK calls and lists the bind grant separately"
+      (let [{:strs [bind services]} (json/parse-string (slurp "src/extension-services.json"))
+            sdk (slurp "src/extension_sdk.bb")
+            calls (into #{} (map second) (re-seq #"\(call! :([a-z-]+)\b" sdk))]
+        (expect (= ["grant"] bind))
+        (expect (= (count services) (count calls)))
+        (expect (= (set services) calls)))))

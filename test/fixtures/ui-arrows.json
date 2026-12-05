@@ -1,0 +1,162 @@
+[
+  {
+    "name": "arrows-absent",
+    "rule": "arrows",
+    "request": {},
+    "expect": {
+      "value": null
+    }
+  },
+  {
+    "name": "arrows-explicit",
+    "rule": "arrows",
+    "request": {
+      "edges": [
+        {
+          "from": "a",
+          "label": "A"
+        }
+      ]
+    },
+    "expect": {
+      "value": [
+        {
+          "from": "a",
+          "label": "A"
+        }
+      ]
+    }
+  },
+  {
+    "name": "arrows-empty",
+    "rule": "arrows",
+    "request": {
+      "after": []
+    },
+    "expect": {
+      "value": null
+    }
+  },
+  {
+    "name": "arrows-one-id",
+    "rule": "arrows",
+    "request": {
+      "after": "a"
+    },
+    "expect": {
+      "value": [
+        {
+          "from": "a"
+        }
+      ]
+    }
+  },
+  {
+    "name": "arrows-one-map",
+    "rule": "arrows",
+    "request": {
+      "after": {
+        "from": "a",
+        "label": "A"
+      }
+    },
+    "expect": {
+      "value": [
+        {
+          "from": "a",
+          "label": "A"
+        }
+      ]
+    }
+  },
+  {
+    "name": "arrows-last-source-in-first-place",
+    "rule": "arrows",
+    "request": {
+      "after": [
+        "a",
+        "b",
+        {
+          "from": " a ",
+          "label": "last"
+        }
+      ]
+    },
+    "expect": {
+      "value": [
+        {
+          "from": " a ",
+          "label": "last"
+        },
+        {
+          "from": "b"
+        }
+      ]
+    }
+  },
+  {
+    "name": "arrows-preserve-unchecked-maps",
+    "rule": "arrows",
+    "request": {
+      "after": [
+        "a",
+        {},
+        "a"
+      ]
+    },
+    "expect": {
+      "value": [
+        {
+          "from": "a"
+        },
+        {},
+        {
+          "from": "a"
+        }
+      ]
+    }
+  },
+  {
+    "name": "arrows-mutually-exclusive",
+    "rule": "arrows",
+    "request": {
+      "after": "a",
+      "edges": []
+    },
+    "expect": {
+      "error": {
+        "type": "ValueError",
+        "message": "use after or edges, not both"
+      }
+    }
+  },
+  {
+    "name": "arrows-bad-collection",
+    "rule": "arrows",
+    "request": {
+      "after": 22
+    },
+    "expect": {
+      "error": {
+        "type": "TypeError",
+        "message": "after must be a collection"
+      }
+    }
+  },
+  {
+    "name": "arrows-bad-item",
+    "rule": "arrows",
+    "request": {
+      "after": [
+        "a",
+        22
+      ]
+    },
+    "expect": {
+      "error": {
+        "type": "TypeError",
+        "message": "after[1] must be an item ID or an arrow"
+      }
+    }
+  }
+]

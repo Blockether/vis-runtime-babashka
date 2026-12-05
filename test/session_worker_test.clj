@@ -1521,3 +1521,11 @@
                   (expect (= "invalid_state" (get-in (send! {:op "state_chunk" :action "read" :offset 0 :size 1}) [:error :code])))))
               (stop! host (swap! id inc)))))
         (expect (Arrays/equals before (fs/read-all-bytes path))))))
+
+(defdescribe runtime-prompt-rules
+  (it "uses the session language and SDK discovery names in its prompt"
+      (let [prompts (get-in (json/parse-string (slurp "vis-runtime.json")) ["session" "prompts"])
+            text (str/join "\n" (vals prompts))]
+        (expect (str/includes? text "runs Babashka in a sandbox"))
+        (expect (str/includes? text "Use `(vis/defs)`"))
+        (expect (nil? (re-find #"\b(?:await|asyncio|Path)\b|print\(" text))))))

@@ -110,3 +110,94 @@
                              (~'session-ui-naming/builtin-name "ui.state")
                              (~'session-ui-naming/extension-name '~'tools-for/ready? "is_tools_for_ready" nil nil)
                              (~'session-ui-naming/extension-name '~'find-file "first_lib_find_file" '~'first-lib/find-file "owner")])))))))
+
+(def ^:private expected-builders
+  '{vis.ui #{app badge board button canvas card chart checkbox code collapsible compare datetime
+             dialog diff divider flex grid heading image link listing media menu multiline node otp
+             output paragraph password picture plaintext progress scene section select slider
+             spinner stat status steps table tally thread timeline toggle}
+    vis.ui.app #{shortcut}
+    vis.ui.board #{column epic issue person}
+    vis.ui.canvas #{card edge frame note picture shape text}
+    vis.ui.diff #{preview}
+    vis.ui.limit #{bound fit}
+    vis.ui.picture #{type}
+    vis.ui.scene #{mesh object}
+    vis.ui.select #{option}
+    vis.ui.table #{column group row}
+    vis.ui.toggle #{option}})
+
+(def ^:private host-app-verbs '#{state events changed patch close})
+
+
+(defn- run-ui! [source]
+  (run-form! (list 'do
+                  (list 'load-file (str (fs/absolutize "generated/session_ui.bb")))
+                  (list 'prn (binding [*read-eval* false] (read-string source))))))
+
+(defdescribe generated-builder-catalog
+  (it "defines the builders with docs and arities, but no live app verbs"
+      (let [actual
+            (run-ui!
+             "(into {} (for [n (all-ns) :let [name (str (ns-name n))]
+                             :when (clojure.string/starts-with? name \"vis.ui\")]
+                         [(ns-name n)
+                          (into {} (keep (fn [[sym v]]
+                              (when (:arglists (meta v)) [sym (select-keys (meta v) [:doc :arglists])]))
+                            (ns-publics n)))]))")]
+        (expect (= expected-builders (update-vals actual (comp set keys))))
+        (expect (not-any? (get actual 'vis.ui) host-app-verbs))
+        (doseq [definitions (vals actual)
+                {:keys [doc arglists]} (vals definitions)]
+          (expect (and (string? doc) (not (str/blank? doc))))
+          (expect (every? vector? arglists))))))
+
+(defdescribe
+  generated-builder-results
+  (it
+    "uses schema defaults, preserves options and builds canvas edges"
+    (expect
+      (=
+        [{:type "heading" :id "n1" :text "Text" :level 2 :is-growing true}
+         {:type "toggle" :name "choice" :options [{:value "yes" :label "yes"}] :is-multiple false}
+         {:id "card" :title "Note" :kind "note" :edges [{:from "n1" :label "Last"}]} 200]
+        (run-ui!
+          "[(vis.ui/heading \"n1\" \"Text\" {:is_growing true})
+                   (vis.ui/toggle \"choice\" [\"yes\"])
+                   (vis.ui.canvas/note \"card\" \"Note\" {:after [\"n1\" {:from \"n1\" :label \"Last\"}]})
+                   (vis.ui.limit/bound :diff :threads)]")))))
+
+(defdescribe
+  assembled-app-and-scene
+  (it
+    "puts app headers before the body and fills scene collections"
+    (expect
+      (=
+        [{:placement "attachment"
+          :title "Console"
+          :description "2"
+          :nodes [{:type "plaintext" :name "search" :id "search"}
+                  {:type "paragraph" :id "body" :text "Text"}]
+          :header ["search"]}
+         {:type "scene" :id "world" :width 80 :height 40 :objects [] :meshes []}
+         {:type "scene" :id "world" :width 80 :height 40 :objects [{:id "ball"}] :meshes []}]
+        (run-ui!
+          "[(vis.ui/app \"Console\" {:description 2 :header [{:type \"plaintext\" :name \"search\"}]}
+                         {:type \"paragraph\" :id \"body\" :text \"Text\"})
+                       (vis.ui/scene \"world\" 80 40)
+                       (vis.ui/scene \"world\" 80 40 {:objects '({:id \"ball\"}) :meshes nil})]")))))
+
+
+(defdescribe canvas-arrow-contract
+  (it "uses the shared arrow fields and typed errors"
+      (doseq [{:strs [name request] expected "expect"}
+              (json/parse-string (slurp "test/fixtures/ui-arrows.json"))]
+        (let [reply (run-ui! (str "(try {\"value\" (some->> (:edges (vis.ui.canvas/card \"card\" \"Title\" "
+                                  (pr-str request)
+                                  ")) (mapv #(update-keys % clojure.core/name)))} "
+                                  "(catch Exception e {\"error\" {\"type\" (get (ex-data e) :media-error \"ValueError\") "
+                                  "\"message\" (ex-message e)}}))"))]
+          (if-let [prefix (get-in expected ["error" "message_prefix"])]
+            (expect (and (= (get-in expected ["error" "type"]) (get-in reply ["error" "type"]))
+                         (str/starts-with? (get-in reply ["error" "message"] "") prefix)) name)
+            (expect (= expected reply) name))))))
