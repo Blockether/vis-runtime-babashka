@@ -100,6 +100,8 @@
 
 (defdescribe prepare-operation
   (it "copies a pinned Git dependency without reading the host Git configuration"
+      ;; tools.deps puts the drive letter of a file: URL into its Git cache path.
+      {:skip (when (fs/windows?) "tools.deps cannot clone a local file: URL on Windows.")}
       (let [repo (fs/create-dir (fs/path *root* "dependency"))
             config (fs/file *root* "host-gitconfig")]
         (git! repo "init" "--quiet")
