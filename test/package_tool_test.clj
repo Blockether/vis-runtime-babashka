@@ -22,7 +22,7 @@
                                    :extra-env environment
                                    :out :string :err :string})]
      (when-not (zero? (:exit result)) (throw (ex-info (:err result) result)))
-     (json/parse-string-strict (:out result) true))))
+     (with-meta (json/parse-string-strict (:out result) true) {:err (:err result)}))))
 
 (defn- fixture!
   [root settings]
@@ -120,7 +120,7 @@
                                               "GIT_CONFIG_NOSYSTEM" "0"})
               artifact (some #(when (= "out_dir" (:root %)) (:path %))
                              (get-in reply [:prepared :classpath]))]
-          (expect (= true (:ok reply)) (pr-str reply))
+          (expect (= true (:ok reply)) (str (pr-str reply) "\n" (:err (meta reply))))
           (expect (= "Vendored Git data." (slurp (fs/file (:out_dir request) artifact "data.txt")))))))
 
   (it "keeps shared paths in order and does not change the snapshot"

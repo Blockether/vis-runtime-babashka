@@ -664,7 +664,8 @@
             (fn [host]
               (legacy-hello! host)
               (expect (nil? (legacy-request! host 3 "restore" (select-keys (portable-values new) [:source :values]))))
-              (expect (= {:stdout (str (pr-str expected) "\n")}
+              ;; The frozen protocol 3 worker ends a line with the platform line separator.
+              (expect (= {:stdout (str (pr-str expected) (if (fs/windows?) "\r\n" "\n"))}
                          (legacy-request! host 4 "run_block" (str "(prn " recover ")"))))
               (expect (= (select-keys legacy [:source :values])
                          (select-keys (legacy-request! host 5 "capture" nil) [:source :values])))))))))
