@@ -43,6 +43,11 @@ def check_descriptor():
     windows = descriptor["platforms"]["windows-x64"]
     assert windows["unavailable"] == ["session"]
     assert set(windows["commands"]) == {"package", "extension"}
+    pages = descriptor["docs"]["pages"]
+    paths = {page["path"] for page in pages}
+    assert len(paths) == len(pages)
+    assert paths == {p.relative_to(ROOT).as_posix() for p in (ROOT / "docs" / "manual").glob("*.md")}
+    return {path: path for path in paths}
 
 
 def check(archive, files, executable):
@@ -57,7 +62,7 @@ def check(archive, files, executable):
 
 
 if __name__ == "__main__":
-    check_descriptor()
+    docs = check_descriptor()
     platform, archive = sys.argv[1:]
     executable = "bb.exe" if platform == "windows-x64" else "bb"
-    check(archive, FILES, executable)
+    check(archive, FILES | docs, executable)

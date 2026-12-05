@@ -75,7 +75,19 @@ jobs:
                   yield ValidationError(f"Use at most {limit} UTF-8 bytes.")
 
           validator = validators.extend(Draft202012Validator, {"x-vis-max-bytes": max_bytes})
-          validator(package, registry=registry).validate(json.loads(Path(sys.argv[2]).read_text(encoding="utf-8")))
+          descriptor_path = Path(sys.argv[2])
+          descriptor = json.loads(descriptor_path.read_text(encoding="utf-8"))
+          validator(package, registry=registry).validate(descriptor)
+          pages = descriptor["docs"]["pages"]
+          total = 0
+          for page in pages:
+              path = descriptor_path.parent / page["path"]
+              assert path.is_file() and not path.is_symlink(), path
+              content = path.read_bytes()
+              total += len(content)
+              assert len(content) <= 128 * 1024, path
+              assert content.decode("utf-8").splitlines()[0] == "# " + page["title"], path
+          assert total <= 2 * 1024 * 1024
           frames = Path(sys.argv[3]).read_text().splitlines()
           assert frames, "No session frames to validate."
           for line in frames:

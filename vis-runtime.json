@@ -1,10 +1,17 @@
 {
   "descriptor_version": 1,
   "id": "babashka",
-  "version": "1.12.223",
+  "version": "1.12.224",
   "display_name": "Babashka",
   "language": "clojure",
   "protocol_version": 1,
+  "docs": {
+    "pages": [
+      {"slug": "sessions", "title": "Babashka sessions", "blurb": "Install and select Babashka.", "label": "Sessions", "path": "docs/manual/sessions.md"},
+      {"slug": "extension-packages", "title": "Babashka extension packages", "blurb": "Declare, install, and test extensions.", "label": "Extension packages", "path": "docs/manual/extension-packages.md"},
+      {"slug": "hang-reports", "title": "Babashka worker hang reports", "blurb": "Find the worker report and review it before sharing.", "label": "Hang reports", "path": "docs/manual/hang-reports.md"}
+    ]
+  },
   "roles": [
     "extension",
     "session"

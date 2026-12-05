@@ -51,6 +51,12 @@ for source in "${session_sources[@]}"; do
 done
 cp "$root/generated/session_ui.bb" "$scratch/package/"
 files+=("${session_sources[@]}" session_ui.bb)
+mkdir -p "$scratch/package/docs/manual"
+for page in "$root/docs/manual/"*.md; do
+  name="docs/manual/${page##*/}"
+  cp "$page" "$scratch/package/$name"
+  files+=("$name")
+done
 if (( archive )); then
   COPYFILE_DISABLE=1 tar -C "$scratch/package" -czf "$output" "${files[@]}"
 else
