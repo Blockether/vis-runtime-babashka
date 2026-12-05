@@ -233,7 +233,7 @@
       (with-peer :extension
         (fn [{:keys [dir] :as host}]
           (spit (fs/file dir "fixture.clj")
-                "(ns fixture (:require [vis.extension :as vis])) (defn probe [] (vis/state-dir))")
+                "(ns fixture (:require [vis :as vis])) (defn probe [] (vis/state-dir))")
           (request! host {:id 1 :op "hello" :role "extension" :protocol_version 1 :limits {}})
           (expect (= {:id 1 :value {:protocol_version 1 :capabilities []}} (next-frame! host)))
           (request! host {:id 2 :op "bind" :package_dir (str dir) :implementation "fixture.clj#fixture"

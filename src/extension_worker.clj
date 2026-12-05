@@ -2,52 +2,16 @@
   (:require [cheshire.core :as json]
             [clojure.java.io :as io]
             [clojure.string :as str]
-            [extension-bindings :as bindings])
+            [extension-bindings :as bindings]
+            [vis :as sdk]
+            [vis.internal.context :as context]
+            [vis.internal.wire :as wire])
   (:import [java.net UnixDomainSocketAddress]
            [java.nio.channels Channels SocketChannel]
            [java.util Base64]))
 
-(load-file (str (io/file (.getParent (io/file *file*)) "extension_sdk.bb")))
-
-(require '[vis.extension :as sdk])
-
-(load-file (str (io/file (.getParent (io/file *file*)) "extension_ui.bb")))
-
-(defn- wire-key
-  [k]
-  (cond (or (keyword? k) (symbol? k)) (let [k
-                                            (name k)
-
-                                            k
-                                            (if (str/ends-with? k "?")
-                                              (str (when-not (str/starts-with? k "is-") "is-")
-                                                   (subs k 0 (dec (count k))))
-                                              k)]
-
-                                        (str/replace k "-" "_"))
-        (nil? k) "null"
-        :else (str k)))
-
-(defn- wire-value
-  [value]
-  (cond (map? value) (reduce-kv (fn [m k v]
-                                  (let [key (wire-key k)]
-                                    (when (contains? m key)
-                                      (throw (ex-info (str "Ambiguous wire key " key) {})))
-                                    (assoc m key (wire-value v))))
-                                {}
-                                value)
-        (coll? value) (mapv wire-value value)
-        (or (integer? value) (nil? value) (boolean? value) (string? value)) value
-        (number? value) (let [n (double value)]
-                          (when (Double/isFinite n) n))
-        (keyword? value) (subs (str value) 1)
-        (instance? java.time.Instant value) (.toEpochMilli value)
-        (instance? java.util.Date value) (.getTime value)
-        :else (str value)))
-
 (defn- read-frame
-  [in]
+  [^java.io.Reader in]
   (let [buffer (StringBuilder.)]
     (loop []
       (let [ch (.read in)]
@@ -88,7 +52,7 @@
         cancelled (atom #{})
         owner (Thread/currentThread)
         send! (fn [value]
-                (let [text (json/generate-string (wire-value value))]
+                (let [text (json/generate-string (wire/value value))]
                   (when (> (count text) (* 48 1024 1024))
                     (throw (ex-info "Frame exceeds the limit." {})))
                   (.write out (str text "\n"))
@@ -132,7 +96,7 @@
                                    (when-not (and (= :bound @level) handler)
                                      (throw (ex-info "The target is not bound." {:code "undeclared-target"})))
                                    (try
-                                     (binding [sdk/*host-call* (partial host-call call)
+                                     (binding [context/*context* {::context/invoke (partial host-call call)}
                                                sdk/*setting-readers* (:setting-readers @exports)]
                                        (if (= "tool" kind)
                                          (apply-tool handler arguments)

@@ -1,4 +1,4 @@
-;; Find the package, session worker, and UI generation tests in test/.
-{:paths ["src" "test"]
+{:paths ["src" "test" "test-conformance"]
  :deps {io.github.noahtheduke/lazytest {:mvn/version "2.1.0"}}
- :tasks {test {:task (apply (requiring-resolve 'lazytest.main/-main) "test" *command-line-args*)}}}
+ :tasks {test {:task (apply (requiring-resolve 'lazytest.main/-main) "test" *command-line-args*)}
+         conformance {:task (apply (requiring-resolve 'lazytest.main/-main) "test-conformance" *command-line-args*)}}}

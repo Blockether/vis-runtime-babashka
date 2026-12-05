@@ -40,20 +40,20 @@ else
   tar -xOzf "$scratch/release" "$exe" > "$scratch/package/$exe"
 fi
 chmod 0755 "$scratch/package/$exe"
-# The package is flat: src/ and generated/ files go to its root.
-cp "$root/src/vis.clj" "$root/src/bb.edn" "$root/src/package_tool.clj" \
-   "$root/vis-runtime.json" "$root/src/extension_worker.clj" "$root/src/extension_bindings.clj" \
-   "$root/src/extension_sdk.bb" "$root/generated/extension_ui.bb" "$scratch/package/"
-files=("$exe" LICENSE vis.clj bb.edn package_tool.clj vis-runtime.json
-       extension_worker.clj extension_bindings.clj extension_sdk.bb extension_ui.bb)
-session_sources=(session_worker.clj session_eval.clj session_sdk.clj session_checkpoint.clj
-                 session_services.clj session_tasks.clj session_views.clj session_coordination.clj
-                 session_transfer.clj session_migration.clj legacy_blake2b.clj)
-for source in "${session_sources[@]}"; do
+# Keep the Clojure namespace paths in the package.
+sources=(vis.clj bb.edn package_tool.clj extension_worker.clj extension_bindings.clj
+         session_worker.clj session_eval.clj session_bindings.clj session_checkpoint.clj
+         session_services.clj session_tasks.clj session_views.clj session_coordination.clj
+         session_transfer.clj session_migration.clj legacy_blake2b.clj)
+for source in "${sources[@]}"; do
   cp "$root/src/$source" "$scratch/package/"
 done
-cp "$root/generated/session_ui.bb" "$scratch/package/"
-files+=("${session_sources[@]}" session_ui.bb)
+cp "$root/vis-runtime.json" "$scratch/package/"
+cp -R "$root/src/vis" "$scratch/package/vis"
+files=("$exe" LICENSE vis-runtime.json "${sources[@]}")
+while IFS= read -r source; do
+  files+=("${source#./}")
+done < <(cd "$scratch/package" && find ./vis -type f | LC_ALL=C sort)
 mkdir -p "$scratch/package/docs/manual"
 for page in "$root/docs/manual/"*.md; do
   name="docs/manual/${page##*/}"

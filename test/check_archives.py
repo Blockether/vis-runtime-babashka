@@ -17,10 +17,9 @@ FILES = {
             "package_tool.clj",
             "extension_worker.clj",
             "extension_bindings.clj",
-            "extension_sdk.bb",
             "session_worker.clj",
             "session_eval.clj",
-            "session_sdk.clj",
+            "session_bindings.clj",
             "session_checkpoint.clj",
             "session_services.clj",
             "session_tasks.clj",
@@ -31,8 +30,11 @@ FILES = {
             "legacy_blake2b.clj",
         )
     },
-    "extension_ui.bb": "generated/extension_ui.bb",
-    "session_ui.bb": "generated/session_ui.bb",
+    **{
+        path.relative_to(ROOT / "src").as_posix(): path.relative_to(ROOT).as_posix()
+        for path in (ROOT / "src" / "vis").rglob("*")
+        if path.is_file()
+    },
 }
 
 

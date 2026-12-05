@@ -1,8 +1,8 @@
 # vis-runtime-babashka
 
 Run Babashka sessions and extensions in [Vis](https://github.com/Blockether/vis). This
-repository supplies a pinned Babashka interpreter, the session and extension workers, their
-SDKs, and a package tool. Vis pins a commit of this repository and runs
+repository supplies a pinned Babashka interpreter, the session and extension workers, one
+SDK, and a package tool. Vis pins a commit of this repository and runs
 `build-package` to include the runtime in its distribution.
 
 ## Build a package
@@ -50,17 +50,22 @@ repository root:
 "$PWD/target/package/bb" --config bb-test.edn test
 ```
 
-Use Java for the dependency test. On a cold cache, Babashka downloads Clojure
-tools and test dependencies. CI also checks all pinned archives without running
-their interpreters and validates the built descriptor against the Vis schema at
-`UPSTREAM`.
+The dependency tests need a JDK and the Clojure dependency tools. The package
+workers do not use a JDK.
+
+To replay the SDK exchanges, use a local Vis checkout with the commit in `UPSTREAM`:
+
+```sh
+VIS_CHECKOUT=/path/to/vis target/package/bb --config bb-test.edn conformance
+```
+
+The replay uses recorded answers. It does not start a gateway or send requests to
+one. CI also checks all pinned archives and validates the package descriptor.
 
 ## Layout
 
 - `vis-runtime.json` defines the runtime commands, roles, tool description, and prompts.
-- `src/` holds the runtime sources. `generated/` holds the generated sources. Do
-  not edit files in `generated/`. `build-package` copies only the shipped files
-  to the package root and the prompt files to `session/`.
+- `src/` holds the worker code and the SDK. `build-package` keeps the namespace paths.
 - `src/package_tool.clj` reads a JSON request from standard input and writes a JSON
   reply to standard output. `inspect` checks the entry file and function names
   without running the extension. `files` reads classpath paths from the
@@ -70,15 +75,11 @@ their interpreters and validates the built descriptor against the Vis schema at
   the extension at `bind`. It reads `prepared.classpath` in order and resolves
   paths relative to the snapshot and artifacts. `classpath.json` is for legacy
   installs.
-- `src/extension_bindings.clj` binds extension handlers. `src/extension_sdk.bb`
-  and `generated/extension_ui.bb` supply the extension API.
-- `src/ui/` holds the Babashka UI templates and naming rules. To generate both UI
-  files, run `target/package/bb --classpath src generate_ui.clj` from this
-  repository. The command uses the copy of the view schema in `fixtures/vis/`.
-  When you update `UPSTREAM`, copy `view.json` from
-  `packages/vis-contract/resources/vis-contract/schema/` at that Vis commit.
-  Set the commit and SHA-256 digest in `fixtures/vis/view-pin.edn`. CI compares
-  the copy with the file at `UPSTREAM`.
+- `src/extension_bindings.clj` binds extension handlers. `vis` and the `vis.ui`
+  namespaces supply the SDK for both workers and Clojure programs.
+- When you update `UPSTREAM`, copy `schema/view.json` from the Vis contract at
+  that commit to `src/vis/internal/view.json`. The builders read defaults and
+  bounds from this file. The replay check verifies the copy.
 - `src/session_worker.clj` runs session code over `vis-runtime/1`. It saves and
   restores session state and can convert known checkpoints from the old worker.
 - `test/` contains the package tests and the old session worker fixture.

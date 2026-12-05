@@ -122,7 +122,7 @@
     (not (map? value)) value
     (contains? value "__vis_file_error__")
     (let [{:strs [kind message]} (get value "__vis_file_error__")]
-      (throw (ex-info message {:code kind :file/error-type kind :session-sdk/fault true})))
+      (throw (ex-info message {:code kind :file/error-type kind :session-bindings/fault true})))
     (contains? value "__vis_page__")
     (let [{:strs [text next_offset next all data]} (get value "__vis_page__")
           replay #(decode page-call (page-call %))]
@@ -178,10 +178,15 @@
                  (decode-result tools request! fail! #(request! id token (constantly payload))))
       {:session-tasks/token token})))
 
+(defn sdk-context
+  "Give the SDK only the host services admitted for this block."
+  [tools request! fail!]
+  {:vis.internal.context/invoke (partial views/host-call (partial admitted tools request! fail!)
+                                         (partial options fail!) fail!)})
+
 (defn install-sdk!
   "Load local builders and install their host-facing operations."
   [tools mcp request! fail!]
-  (views/load-ui!)
   (let [admit (partial admitted tools request! fail!)]
     (tasks/install! (partial options fail!) fail!)
     (views/install-state! admit (partial options fail!) fail!)

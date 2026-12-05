@@ -1,5 +1,5 @@
 (ns vis-bb-contributions
-  (:require [vis.extension :as vis]
+  (:require [vis :as vis]
             [vis.ui :as ui]))
 
 (defn- apps--review [{:strs [key session_id]}]

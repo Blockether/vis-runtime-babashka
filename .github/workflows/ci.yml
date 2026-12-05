@@ -41,6 +41,17 @@ jobs:
           export VIS_SESSION_TEST_FRAMES="$RUNNER_TEMP/session-frames.jsonl"
           export VIS_UI_TEST_VIEW="$RUNNER_TEMP/session-view.json"
           "$bb" --config bb-test.edn test
+      - name: Replay the pinned SDK exchanges
+        run: |
+          upstream="$(cat UPSTREAM)"
+          [[ "$upstream" =~ ^[0-9a-f]{40}$ ]]
+          vis="$RUNNER_TEMP/vis-sdk-contract"
+          git init "$vis"
+          git -C "$vis" fetch --depth 1 https://github.com/Blockether/vis "$upstream"
+          package="$RUNNER_TEMP/vis-babashka-package"
+          bb="$package/bb"
+          if [[ "$RUNNER_OS" == Windows ]]; then bb="$package/bb.exe"; fi
+          VIS_CHECKOUT="$vis" "$bb" --config bb-test.edn conformance
       - name: Validate the descriptor, session frames, and UI fixture
         if: runner.os == 'Linux'
         run: |
@@ -53,7 +64,7 @@ jobs:
               "https://raw.githubusercontent.com/Blockether/vis/$upstream/packages/vis-contract/resources/vis-contract/schema/$name.json" \
               -o "$schema/$name.json"
           done
-          cmp fixtures/vis/view.json "$schema/view.json"
+          cmp src/vis/internal/view.json "$schema/view.json"
           python3 -m venv "$RUNNER_TEMP/schema-venv"
           "$RUNNER_TEMP/schema-venv/bin/python" -m pip install 'jsonschema==4.26.0'
           "$RUNNER_TEMP/schema-venv/bin/python" - "$schema" "$RUNNER_TEMP/vis-babashka-package/vis-runtime.json" "$RUNNER_TEMP/session-frames.jsonl" "$RUNNER_TEMP/session-view.json" <<'PY'

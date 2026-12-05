@@ -1,8 +1,9 @@
-(ns session-sdk
-  "Named bindings for the stand-alone session worker."
+(ns session-bindings
+  "Bind the host tool catalog to guest Vars."
   (:require [clojure.string :as str]
             [session-coordination :as coordination]
-            [session-services :as services]))
+            [session-services :as services]
+            [vis]))
 
 (def ^:private file-error-codes
   #{"FileNotFoundError" "IsADirectoryError" "NotADirectoryError" "OSError"
@@ -75,6 +76,7 @@
         planned (mapv (fn [{:strs [tool summary contract public_contract]}]
                         (let [target (or (services/public-target tool) (tool-name tool))]
                           {:id tool :target target :summary summary
+                           :sdk-var (when (= "session.read_attachment" tool) #'vis/read-attachment)
                            :contract (if public_contract (services/public-contract target tool public_contract) contract)
                            :params (parameters contract) :token (Object.)})) add)
         replaced (into (set remove) ids)
@@ -91,7 +93,7 @@
             referred? (and (= 'council space) (= 'clojure.core (some-> v meta :ns ns-name)))
             alias (get-in aliases [(symbol (str space) (str member)) :var])]
         (when (or (targets [space member])
-                  (and v (not referred?) (not= v (old (:target row))) (not= v alias)
+                  (and v (not referred?) (not= v (:sdk-var row)) (not= v (old (:target row))) (not= v alias)
                        (not (coordination/placeholder? v))))
           (fail! "invalid_binding" "The tool name already has a binding."))))
     [kept planned replaced]))
@@ -101,22 +103,23 @@
   (let [current @tools
         [kept planned replaced] (plan-tools current mcp add remove)]
     (doseq [id replaced
-            :let [{[space member] :target v :var} (get current id)]
-            :when (and v (= v (get (ns-interns space) member)))]
+            :let [{[space member] :target v :var sdk-var :sdk-var} (get current id)]
+            :when (and v (not sdk-var) (= v (get (ns-interns space) member)))]
       (ns-unmap space member)
       (coordination/release! fail! space member))
     (reset! tools
             (into kept
-                  (map (fn [{:keys [id target summary contract params token] :as row}]
+                  (map (fn [{:keys [id target summary contract params token sdk-var] :as row}]
                          (let [[space member] target
                                invoke (fn [& args] (invoke! id token #(named-payload params (vec args))))
                                alias (get-in (coordination/members mcp) [(symbol (str space) (str member)) :var])
                                _ (when (and alias (= alias (get (ns-interns space) member)))
                                    (ns-unmap space member))
-                               v (intern (or (find-ns space) (create-ns space)) member
-                                         (services/wrap id tools mcp invoke invoke! fail!))]
-                           (coordination/claim! v)
-                           (alter-meta! v assoc :doc summary :contract contract)
+                               v (or sdk-var (intern (or (find-ns space) (create-ns space)) member
+                                                       (services/wrap id tools mcp invoke invoke! fail!)))]
+                           (when-not sdk-var
+                             (coordination/claim! v)
+                             (alter-meta! v assoc :doc summary :contract contract))
                            [id (assoc row :var v)]))) planned))))
 
 (defn bind-data!

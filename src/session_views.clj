@@ -1,9 +1,9 @@
 (ns session-views
   "Load local view builders and project the admitted attachment services."
-  (:require [clojure.java.io :as io]
-            [clojure.string :as str]
+  (:require [clojure.string :as str]
             [clojure.walk :as walk]
-            [session-tasks :as tasks])
+            [session-tasks :as tasks]
+            [vis])
   (:import [java.nio.file Path]
            [java.util Base64]))
 
@@ -17,33 +17,21 @@
               :when (and (seq doc) (not no-doc))]
           [(symbol space-name (str member)) doc])))
 
-(def ^:private ui-source
-  (delay
-    (let [resource (or (io/resource "session_ui.bb")
-                       (throw (ex-info "The package has no session view SDK." {})))]
-      (load-file (.getAbsolutePath (io/file resource)))
-      {:media-port (ns-resolve 'session-ui-port '*request-media*)
-       :help (public-help)})))
+(def ^:private ui-help (delay (public-help)))
 
-(defn load-ui! [] @ui-source)
+(defn help-rows [] @ui-help)
 
-(defn help-rows [] (:help @ui-source))
-
-(defn with-media-port
-  "Bind the media port to the admitted service for this eval."
-  [admitted fail! run]
-  (with-bindings {(:media-port @ui-source) (fn [operation request]
-                               (if-let [invoke (admitted "session.view_media")]
-                                 (let [data (get request "data")
-                                       request (cond
-                                                 (bytes? data) (assoc (dissoc request "data") "base64"
-                                                                      (.encodeToString (Base64/getEncoder) ^bytes data))
-                                                 (instance? Path data) (assoc (dissoc request "data") "path" (str data))
-                                                 (contains? request "data") (fail! "TypeError" "Give a path or bytes for media.")
-                                                 :else request)]
-                                   (get (invoke {"operation" operation "request" request}) "fields"))
-                                 (fail! "unavailable" "No UI media service is bound.")))}
-    (run)))
+(defn- media! [admitted fail! operation request]
+  (if-let [invoke (admitted "session.view_media")]
+    (let [data (get request "data")
+          request (cond
+                    (bytes? data) (assoc (dissoc request "data") "base64"
+                                         (.encodeToString (Base64/getEncoder) ^bytes data))
+                    (instance? Path data) (assoc (dissoc request "data") "path" (str data))
+                    (contains? request "data") (fail! "TypeError" "Give a path or bytes for media.")
+                    :else request)]
+      (get (invoke {"operation" operation "request" request}) "fields"))
+    (fail! "unavailable" "No UI media service is bound.")))
 
 (def ^:private names
   {"session.attach" 'attach
@@ -102,6 +90,16 @@
      (let [version (if (map? version) (get (options version) "version") version)]
        (decode (invoke (cond-> {"target" (target! options target)}
                          (some? version) (assoc "version" version))))))))
+
+(defn host-call
+  "Translate a shared SDK service to the services admitted for this block."
+  [admitted options fail! service payload]
+  (case service
+    :ui-media (apply media! admitted fail! payload)
+    :attachment-read (if-let [invoke (admitted "session.read_attachment")]
+                       (apply (reader invoke options identity) payload)
+                       (fail! "tool_not_bound" "The attachment service is not bound."))
+    (fail! "unavailable" "This Vis host service is not bound.")))
 
 (defn wrap
   "Keep the legacy names and attachment result types."

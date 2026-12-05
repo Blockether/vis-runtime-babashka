@@ -4,10 +4,10 @@
             [session-checkpoint :as checkpoint]
             [session-eval :as guest]
             [session-migration :as migration]
-            [session-sdk :as sdk]
+            [session-bindings :as sdk]
             [session-services :as services]
             [session-transfer :as transfer]
-            [session-views :as views]
+            [vis.internal.context :as context]
             [vis])
   (:import [java.io BufferedInputStream BufferedReader ByteArrayOutputStream IOException OutputStream OutputStreamWriter StringReader]
            [java.net UnixDomainSocketAddress]
@@ -285,12 +285,11 @@
           {:keys [session roots]} (sdk/context host-slots)]
       (binding [*out* out *err* out *in* (BufferedReader. (StringReader. "")) *ns* guest
                 *block-id* id vis/session session vis/roots roots
+                context/*context* (services/sdk-context (:tools peer) #(host-call! peer %1 %2 %3) sdk/fail!)
                 vis/*definitions* (partial guest/definitions guest history (excluded-names peer))]
-        (let [result (try {:value (views/with-media-port
-                                    (partial services/admitted (:tools peer) #(host-call! peer %1 %2 %3) sdk/fail!)
-                                    sdk/fail!
-                                    (fn [] (guest/read-block guest source
-                                                             #(let [value (guest/eval-form guest history %)] (.flush out) value))))}
+        (let [result (try {:value (guest/read-block guest source
+                                                     #(let [value (guest/eval-form guest history %)]
+                                                        (.flush out) value))}
                           (catch Throwable e {:error (guest-error "eval_error" e)}))]
           (if (:error result)
             result

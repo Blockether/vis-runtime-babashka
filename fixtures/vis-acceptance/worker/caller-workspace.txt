@@ -1,1 +1,1 @@
-(ns vis-greeter.core (:require [vis.extension :as vis])) (defn greet [_] (assoc (vis/caller) :root (vis/workspace-root)))
+(ns vis-greeter.core (:require [vis :as vis])) (defn greet [_] (assoc (vis/caller) :root (vis/workspace-root)))

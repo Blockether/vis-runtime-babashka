@@ -11,20 +11,22 @@ protocol.
   in the repository root. One package serves extensions and sessions. Windows
   supports extensions only.
 - Change `vis-runtime.json` `version` if the package payload changes.
-- Sources live in `src/`, generated files in `generated/`. Do not edit
-  `generated/` by hand. `build-package` copies the shipped code to the package
-  root. Keep the compiled session worker in the test fixtures only.
+- Write SDK functions in `src/vis.clj` and `src/vis/`. Do not generate SDK code.
+  The package keeps the namespace paths. Keep the compiled session worker in the
+  test fixtures only.
 - TLA+ models of the guest side live in `resources/tla/`. `bin/check-tla` checks them;
   the package does not ship them. The Vis repository keeps the host-side models with
   abstract runtime slots. `resources/tla/host/` binds them to this runtime;
   `host-models.lock` pins their Vis commit and digests.
-- `UPSTREAM` pins the Vis contract. CI validates the descriptor against that pin.
+- `UPSTREAM` pins the Vis contract. CI validates the descriptor and replays the SDK exchanges at that pin.
 
 ## Checks
 
 - From the root, build a package: `./build-package <platform> target/package`.
   Make the `target` directory first. Use an output path that does not exist.
 - Run the package tests: `target/package/bb --config bb-test.edn test`.
+- Set `VIS_CHECKOUT` to a Vis checkout with `UPSTREAM`. Run
+  `target/package/bb --config bb-test.edn conformance`.
 - Use the existing Lazytest suite. Fix check and hook failures; do not skip them.
 
 ## Commits

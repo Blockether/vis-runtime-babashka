@@ -27,7 +27,19 @@ that message to the caller.
 
 ## Host services
 
-Call these functions on the tool thread:
+Require `[vis :as vis]` in the extension namespace. The worker binds the host
+context for each tool or callback. Call host functions on the tool thread.
+
+Extensions that require `vis.extension` must change the import to `vis`. Use
+`vis.ui` and namespaces such as `vis.ui.table` to build views.
+
+Use `vis/gateway-request!` for a route that the gateway admits to the extension.
+A Clojure program can make the same call with an explicit client from
+`vis/gateway`. Pass the URL and the client headers as options. An explicit client
+also accepts `:as :stream`. Read events with `vis/events` and close the response
+stream after use.
+
+Use these functions to call the host:
 
 - `caller` returns `:session-id`, `:turn`, and `:is-child` for the calling session.
 - `workspace-root` returns the absolute workspace path, or `nil` if there is no

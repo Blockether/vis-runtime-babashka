@@ -1,9 +1,0 @@
-(ns session-ui-port
-  "Media requests from the local UI builders. Bind the request function for an active block.")
-
-(def ^:dynamic *request-media* nil)
-
-(defn request-media [operation payload]
-  (if *request-media*
-    (*request-media* operation payload)
-    (throw (ex-info "No UI media service is bound." {:code "unavailable"}))))

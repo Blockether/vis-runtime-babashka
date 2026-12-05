@@ -231,8 +231,8 @@
 (defdescribe extension-sdk-service-catalog
   (it "names every service that the SDK calls and lists the bind grant separately"
       (let [{:strs [bind services]} (json/parse-string (slurp "src/extension-services.json"))
-            sdk (slurp "src/extension_sdk.bb")
-            calls (into #{} (map second) (re-seq #"\(call! :([a-z-]+)\b" sdk))]
+            sdk (map slurp ["src/vis.clj" "src/vis/internal/http.clj" "src/vis/internal/media_source.clj"])
+            calls (into #{} (comp (mapcat #(re-seq #"\(context/call! :([a-z-]+)\b" %)) (map second)) sdk)]
         (expect (= ["grant"] bind))
         (expect (= (count services) (count calls)))
         (expect (= (set services) calls)))))
