@@ -36,7 +36,8 @@
   [(around-each [run]
      (binding [*root* (fs/create-temp-dir {:prefix "vis-bb-package-test-"})]
        (try (run)
-            (finally (fs/delete-tree *root*)))))])
+            ;; Git writes its objects read-only, and Windows refuses to delete them without :force.
+            (finally (fs/delete-tree *root* {:force true})))))])
 
 (defdescribe files-operation
   (it "includes sources and shared directories once, in package-relative form"
