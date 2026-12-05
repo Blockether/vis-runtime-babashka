@@ -131,28 +131,50 @@
     (when (= (inc pos) (long @next)) (vreset! end (inc pos)))
     true))
 
+;; Clojure ends a printed line with the platform line separator. Output uses "\n" on
+;; every platform, so on Windows the writer turns each CR LF pair into LF.
+(def ^:private crlf? (= "\r\n" (System/lineSeparator)))
+
 (defn- block-writer
   [{:keys [lock active socket failure] :as peer} id]
   (let [pos (volatile! 0)
+        cr (volatile! false)
+        put! (fn [call ^long b]
+               (when (and (not @(:full? (:output call))) (append-byte! peer call @pos b))
+                 (vswap! pos #(inc (long %)))))
+        guarded! (fn [f]
+                   (locking lock
+                     (when-let [call @active]
+                       (when (and (= id (:id call)) (identical? (:thread call) (Thread/currentThread)))
+                         (try (f call)
+                              (catch Exception e
+                                (reset! failure e)
+                                (.close ^SocketChannel socket)
+                                (throw e)))))))
         append! (fn [^bytes raw ^long off ^long len]
-                  (locking lock
-                    (when-let [call @active]
-                      (when (and (= id (:id call)) (identical? (:thread call) (Thread/currentThread)))
-                        (try (loop [i off]
-                               (when (and (< i (+ off len)) (not @(:full? (:output call)))
-                                          (append-byte! peer call @pos (aget raw i)))
-                                 (vswap! pos #(inc (long %)))
-                                 (recur (inc i))))
-                             (catch Exception e
-                               (reset! failure e)
-                               (.close ^SocketChannel socket)
-                               (throw e)))))))
+                  (guarded!
+                    (fn [call]
+                      (loop [i off]
+                        (when (< i (+ off len))
+                          (let [b (long (aget raw i))]
+                            (cond
+                              (not crlf?) (put! call b)
+                              @cr (do (vreset! cr (= b 13))
+                                      (when-not (= b 10) (put! call 13))
+                                      (when-not (= b 13) (put! call b)))
+                              (= b 13) (vreset! cr true)
+                              :else (put! call b)))
+                          (recur (inc i)))))))
         stream (proxy [OutputStream] []
                  (write
                    ([x] (if (number? x)
                           (append! (byte-array [(unchecked-byte x)]) 0 1)
                           (append! x 0 (alength ^bytes x))))
-                   ([raw off len] (append! raw off len))))]
+                   ([raw off len] (append! raw off len)))
+                 (flush []
+                   (when @cr
+                     (vreset! cr false)
+                     (guarded! #(put! % 13)))))]
     (OutputStreamWriter. stream StandardCharsets/UTF_8)))
 
 (defn- wire-value

@@ -120,7 +120,7 @@
                                               "GIT_CONFIG_NOSYSTEM" "0"})
               artifact (some #(when (= "out_dir" (:root %)) (:path %))
                              (get-in reply [:prepared :classpath]))]
-          (expect (= true (:ok reply)))
+          (expect (= true (:ok reply)) (pr-str reply))
           (expect (= "Vendored Git data." (slurp (fs/file (:out_dir request) artifact "data.txt")))))))
 
   (it "keeps shared paths in order and does not change the snapshot"
