@@ -17,7 +17,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        os: [ubuntu-latest, macos-latest, windows-latest]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -29,15 +29,18 @@ jobs:
             Linux-ARM64) platform=linux-arm64 ;;
             macOS-X64) platform=macos-x64 ;;
             macOS-ARM64) platform=macos-arm64 ;;
+            Windows-X64) platform=windows-x64 ;;
             *) echo "Unsupported runner: $RUNNER_OS-$RUNNER_ARCH" >&2; exit 1 ;;
           esac
           package="$RUNNER_TEMP/vis-babashka-package"
           ./build-package "$platform" "$package"
           test -f "$package/vis-runtime.json"
-          test -x "$package/bb"
+          bb="$package/bb"
+          if [[ "$platform" == windows-* ]]; then bb="$package/bb.exe"; fi
+          test -x "$bb"
           export VIS_SESSION_TEST_FRAMES="$RUNNER_TEMP/session-frames.jsonl"
           export VIS_UI_TEST_VIEW="$RUNNER_TEMP/session-view.json"
-          "$package/bb" --config bb-test.edn test
+          "$bb" --config bb-test.edn test
       - name: Validate the descriptor, session frames, and UI fixture
         if: runner.os == 'Linux'
         run: |

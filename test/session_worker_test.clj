@@ -26,7 +26,9 @@
 
 (defn- with-peer
   [role test!]
-  (let [dir (fs/create-temp-dir {:dir "/tmp" :prefix "vis-bb-"})
+  ;; A short directory keeps the Unix socket path inside its length limit on macOS.
+  ;; Windows has no /tmp, and its temporary directory path is short enough.
+  (let [dir (fs/create-temp-dir (cond-> {:prefix "vis-bb-"} (not (fs/windows?)) (assoc :dir "/tmp")))
         path (str (fs/path dir "s"))
         exe (-> (ProcessHandle/current) .info .command (.orElse nil) fs/absolutize str)
         root (str (fs/parent exe))

@@ -1,0 +1,2 @@
+# build-package reads release.lock in Bash; a CRLF checkout breaks its digests.
+* text=auto eol=lf
