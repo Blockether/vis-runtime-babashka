@@ -36,13 +36,18 @@ To test the package with a local Vis JVM checkout, prepare that checkout at
 `UPSTREAM`. Then run `test/vis_smoke/run VIS_CHECKOUT RUNTIME_PACKAGE` from this
 repository. The test uses a temporary runtime store and does not call a model.
 
+## Write an extension
+
+Use the [Greeter example](examples/vis-greeter) to declare and bind your first tool.
+For the binding and package rules, read [Babashka extension tools](docs/extension-tools.md).
+
 ## Test the package
 
 On Linux or macOS, use a package for your platform and run this command from the
 repository root:
 
 ```sh
-target/package/bb --config bb-test.edn test
+"$PWD/target/package/bb" --config bb-test.edn test
 ```
 
 Use Java for the dependency test. On a cold cache, Babashka downloads Clojure

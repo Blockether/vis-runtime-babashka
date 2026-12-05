@@ -166,6 +166,23 @@
       (expect (= "invalid-request" (get-in (tool! "files" "{} {}") [:error :code])))
       (expect (= "unsupported-operation" (get-in (tool! "unknown" {}) [:error :code])))))
 
+(defdescribe documented-example
+  (it "checks the Greeter declaration and requires its configuration"
+      (let [source (fs/path "examples/vis-greeter")
+            declaration (json/parse-string (slurp (fs/file source "vis-extension.json")))
+            request {:root (str (fs/canonicalize *root*))
+                     :implementation (get-in declaration ["implementations" "babashka"])
+                     :declaration declaration}
+            config (fs/path *root* "babashka/bb.edn")]
+        (fs/copy-tree source *root*)
+        (expect (= {:ok true :paths ["babashka"]} (tool! "files" request)))
+        (expect (= {:ok true :problems []} (tool! "inspect" request)))
+        (fs/delete config)
+        (expect (= "invalid-path" (get-in (tool! "files" request) [:error :code])))
+        (fs/create-sym-link config (fs/canonicalize (fs/path source "babashka/bb.edn")))
+        (expect (= "A classpath path uses a symbolic link."
+                   (get-in (tool! "files" request) [:error :message]))))))
+
 (defdescribe inspect-operation
   (it "checks the names of private handlers without running the entry"
       (fixture! *root* "{}")
