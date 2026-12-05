@@ -122,11 +122,33 @@
   (let [[server] (server! mcp fail! server)]
     (tasks/completed "mcp" (invoke {"server" server "tool" tool "arguments" args}))))
 
-(defn wrap [mcp id invoke fail!]
-  (if (= id mcp-id)
+(defn- council-spec [spec]
+  (let [reference #(or (tasks/council-reference %) %)]
+    (if (map? spec)
+      (reduce (fn [row key]
+                (cond-> row
+                  (contains? row key) (update key reference)))
+              (reduce (fn [row key]
+                        (cond-> row
+                          (vector? (get row key)) (update key #(mapv reference %))))
+                      spec [:after "after"])
+              [:child "child"])
+      spec)))
+
+(defn wrap [mcp id invoke admitted fail!]
+  (case id
+    "session.mcp_call"
     (fn [server tool & args]
       (when (> (count args) 2) (fail! "invalid_arguments" "Give at most two MCP argument maps."))
       (call-mcp mcp invoke fail! server tool (apply arguments fail! args)))
+
+    "council.run"
+    (fn [specs]
+      (let [reply (invoke (if (vector? specs) (mapv council-spec specs) (council-spec specs)))]
+        (if (contains? reply "__vis_subagent_tasks__")
+          (mapv #(tasks/council-task admitted %) (get reply "__vis_subagent_tasks__"))
+          reply)))
+
     invoke))
 
 (defn- mcp-door! [admitted fail!]

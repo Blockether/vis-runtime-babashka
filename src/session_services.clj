@@ -59,8 +59,29 @@
 (defn public-contract
   "Add the guest name and signature to host callable metadata."
   [target id metadata]
-  (assoc metadata "name" (str (qualified-symbol target))
-         "signature" (or (get signatures id) "[& args]")))
+  (-> metadata
+      (assoc "name" (str (qualified-symbol target)) "signature" (or (get signatures id) "[& args]"))
+      (update "parameters" (fn [params]
+                             (mapv #(if (contains? % "default_source") %
+                                        (assoc % "default_source" (when (get % "default_is_none") "None")))
+                                   params)))))
+
+(defn- local-contract [summary target]
+  (when (and (symbol? target) (namespace target))
+    (when-let [{:keys [arglists]} (some-> (find-ns (symbol (namespace target)))
+                                         (ns-resolve (symbol (name target))) meta)]
+      (let [any {"kind" "any" "name" "Any"}
+            args (apply max-key count arglists)
+            required (into #{} (filter symbol?) (apply min-key count arglists))]
+        {"version" 1 "name" (str target) "tag" "observation"
+         "description" summary "signature" (str/join " " (map pr-str arglists))
+         "parameters" (mapv (fn [arg]
+                               {"name" (str arg) "type" any "kind" "positional_or_keyword"
+                                "required" (contains? required arg)
+                                "has_default" (not (contains? required arg))
+                                "default_is_none" false "default_source" nil})
+                             (filter #(and (symbol? %) (not= '& %)) args))
+         "returns" any}))))
 
 (defn- local-rows [tools]
   (let [ids (set (keys @tools))]
@@ -73,7 +94,12 @@
   "Install the local catalog. Its data comes from the current binding table."
   [tools mcp]
   (intern 'vis 'tools (fn [] (vec (sort (into (set (keys (local-rows tools))) (keys (public-rows tools mcp)))))))
-  (intern 'vis 'contract (fn [target] (:contract (catalog-row (public-rows tools mcp) target)))))
+  (intern 'vis 'contract
+          (fn [target]
+            (or (:contract (catalog-row (public-rows tools mcp) target))
+                (let [target (symbol (target-name target))]
+                  (when-let [summary (get (local-rows tools) target)]
+                    (local-contract summary target)))))))
 
 (defn- discovery-facts [tools mcp]
   (let [rows (public-rows tools mcp)
@@ -196,8 +222,8 @@
   "Wrap a binding without giving its public name any additional authority."
   [id tools mcp invoke request! fail!]
   (let [decode! (partial decode-result tools request! fail!)
-        call (fn [& args] (decode! #(apply invoke args)))
         admitted (partial admitted tools request! fail!)
+        call (fn [& args] (decode! #(apply invoke args)))
         options (partial options fail!)]
     (case id
       "session.ls" (fn ([] (call))
@@ -232,4 +258,10 @@
       "session.attach" (views/wrap id (fn [payload] (decode! #(views/attachment-reply payload (invoke payload))))
                                    options fail!)
       (if (views/member id) (views/wrap id call options fail!)
-          (coordination/wrap mcp id call fail!)))))
+          (coordination/wrap mcp id
+                             (fn [& args]
+                               (let [reply (apply call args)]
+                                 (if (and (map? reply) (map? (get reply "__vis_host_task__")))
+                                   (tasks/host-task admitted (get reply "__vis_host_task__"))
+                                   reply)))
+                             admitted fail!)))))

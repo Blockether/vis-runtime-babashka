@@ -1300,6 +1300,35 @@
           (bind-tools! host 6 (coordination-rows task-calls) [])
           (stop! host 7)))))
 
+(defdescribe council-task-handles
+  (it "routes session Council Tasks and encodes a child reference on retry"
+      (with-worker
+        (fn [host]
+          (hello! host)
+          (bind-tools! host 2
+                       (coordination-rows (concat task-calls
+                                                 [["session.task_operation" ["handle" "operation"] []]
+                                                  ["session.task_wait" ["handles" "mode"] ["timeout_ms"]]])) [])
+          (eval! host 3 (str "(let [[child] (council/run [\"Check.\"]) "
+                             "watch (council/changed) "
+                             "done (:done (vis/wait-first [child watch] 500)) "
+                             "[_] (council/run [{:child child :task \"Again.\"}])] "
+                             "[(get (first done) \"id\") (vis/cancel child) "
+                             "(contains? child \"restore_key\")])"))
+          (let [child {:id "t1" :token "child-ticket"}]
+            (check-service! host 1 3 "council.run" {:tasks ["Check."]}
+                            {:__vis_subagent_tasks__ [{:id "t1" :restore_key "child-ticket"}]})
+            (check-service! host 2 3 "council.changed" {}
+                            {:__vis_host_task__ {:id "t2" :restore_key "watch-ticket"}})
+            (check-service! host 3 3 "session.task_wait"
+                            {:handles [child {:id "t2" :token "watch-ticket"}] :mode "first" :timeout_ms 500}
+                            {:done [1] :pending [0]})
+            (check-service! host 4 3 "council.run" {:tasks [{:child {:__vis_handle__ child} :task "Again."}]}
+                            {:__vis_subagent_tasks__ []})
+            (check-service! host 5 3 "session.task_operation" {:handle child :operation "cancel"} true))
+          (expect (= ["t2" true false] (get-in (next-frame! host) [:value :value])))
+          (stop! host 4)))))
+
 (def ^:private mcp-tool
   (first (coordination-rows [["session.mcp_call" ["server"] ["tool" "arguments" "exact"]]])))
 

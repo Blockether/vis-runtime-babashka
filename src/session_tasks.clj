@@ -20,8 +20,26 @@
 (defn live
   "Wrap an admitted Task reference with the routes from its own generation."
   [ref op wait]
-  (with-meta (select-keys ref ["id"]) {:vis/task true ::live (Object.)
-                                       ::general {:ref ref :op op :wait wait}}))
+  (with-meta (dissoc ref "token") {:vis/task true ::live (Object.)
+                                   ::general {:ref (select-keys ref ["id" "token"])
+                                              :op op :wait wait}}))
+
+(defn- owned-reference [handle]
+  (get-in (meta handle) [::general :ref]))
+
+(defn council-reference [handle]
+  (when (-> handle meta ::council)
+    (when-let [ref (owned-reference handle)] {"__vis_handle__" ref})))
+
+(defn host-task [admitted row]
+  (let [{:strs [id restore_key]} row]
+    (if (and (string? id) (string? restore_key))
+      (live (assoc (dissoc row "restore_key") "token" restore_key)
+            (admitted "session.task_operation") (admitted "session.task_wait"))
+      row)))
+
+(defn council-task [admitted row]
+  (vary-meta (host-task admitted row) assoc ::council true))
 
 (defn- snapshot-value [{:strs [snapshot display]}]
   (cond-> snapshot (and (map? snapshot) display) (vary-meta assoc :vis/display display)))
