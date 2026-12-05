@@ -1,0 +1,1 @@
+(println (say who)) (println (vis/show {{form-1}})) {{form-2}}(println (get-in (vis/wait (vis/bash "printf bash-ok") 30000) ["value" "out"]))

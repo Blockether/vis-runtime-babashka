@@ -1,0 +1,1 @@
+(ns vis-greeter.core) (defn greet [name] (if (= name "slow") (Thread/sleep 60000) name))

@@ -1,0 +1,1 @@
+(require '[clojure.string :as s]) (defn say [x] (s/upper-case x)) (def who "Vis")

@@ -1,0 +1,1 @@
+(println (get-in (vis/contract 'gh/runs) ["parameters" 0 "name"]))

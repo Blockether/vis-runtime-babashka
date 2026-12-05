@@ -1,0 +1,1 @@
+(ns vis-greeter.core (:require [vis.extension :as vis])) (defn greet [key] (str (vis/host-env key) "/" (vis/getenv key)))

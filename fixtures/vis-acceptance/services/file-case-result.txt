@@ -1,0 +1,1 @@
+(require '[cheshire.core :as json]) (println (json/generate-string (try (let [r {{form-1}}] {{form-2}}) (catch Exception e {"error_type" (:file/error-type (ex-data e)) "message" (ex-message e)}))))

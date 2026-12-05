@@ -1,0 +1,1 @@
+(require '[cheshire.core :as json]) (let [h (vis/bash "printf ' one\ntwø \nthree'") _ (vis/result h 5000) p (vis/logs h {:offset 0 :lines 1}) fault (try (vis/all p 0) (catch Exception e (ex-message e)))] (println (json/generate-string [(vis/all p) (vis/all p 2) (vis/all (vis/next-page p)) (vis/all (vis/logs h {:lines -1})) fault])))

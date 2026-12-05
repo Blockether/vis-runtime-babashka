@@ -1,0 +1,1 @@
+(def image (vis/attach {{form-1}}))(assert (= "image/png" (get image "media_type")))(assert (= (get image "id") (get (vis/attachment image) "id")))(assert (= 1 (count (vis/attachments "tiny.png"))))(assert (java.util.Arrays/equals (vis/read-attachment image)   (.decode (java.util.Base64/getDecoder) {{form-2}})))(println :pending-ok)

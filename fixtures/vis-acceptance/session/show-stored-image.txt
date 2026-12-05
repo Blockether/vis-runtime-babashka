@@ -1,0 +1,2 @@
+(assert (false? (get (vis/attachment image) "is_pending")))
+                             (println (get (vis/show-attachment image) "id"))

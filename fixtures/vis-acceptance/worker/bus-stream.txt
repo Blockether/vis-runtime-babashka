@@ -1,0 +1,1 @@
+(ns vis-greeter.core (:require [vis.extension :as vis])) (def current (atom nil)) (defn greet [op] (case op   "open" (reset! current (vis/bus-subscribe! "greeter.#"))   "send" (vis/bus-publish! "greeter.message" {"key_name" 42})   "poll" (vis/bus-poll! @current 1000)   "close" (vis/bus-close! @current)   "reserved" (vis/bus-publish! "vis.blocked" nil)))

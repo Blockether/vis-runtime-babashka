@@ -22,7 +22,7 @@
     }
   ],
   "implementations": {
-    "babashka": "runtime/entry.bb#fixture.core"
+    "babashka": "babashka/entry.bb#fixture.core"
   },
   "prompt": "Use the declared tool."
 }

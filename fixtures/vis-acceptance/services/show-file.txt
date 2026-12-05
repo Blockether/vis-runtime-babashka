@@ -1,0 +1,1 @@
+(let [p (vis/show {{form-1}} {:limit 1}) n (vis/next-page p)] (println (boolean (re-find #"1-1 of 3" (str p))) (boolean (re-find #"2│ second" (str n))) (= 3 (:next-offset n))))

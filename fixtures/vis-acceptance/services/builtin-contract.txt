@@ -1,0 +1,1 @@
+(println (seq? (seq (get (vis/contract 'vis/grep) "parameters"))))

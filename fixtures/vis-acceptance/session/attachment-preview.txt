@@ -1,0 +1,3 @@
+(vis/attach "preview.tsv" {:label "Preview label"})
+                          (vis/attach "preview.csv")
+                          (vis/attach "preview.csv" {:audience "model" :filename "hidden.csv"})

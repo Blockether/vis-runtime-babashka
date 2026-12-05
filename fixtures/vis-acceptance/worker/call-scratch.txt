@@ -1,0 +1,1 @@
+(ns vis-greeter.core (:require [vis.extension :as vis])) (defn greet [_] (let [dir (vis/temp-dir)] (assert (= dir (vis/temp-dir))) (spit (str dir "/file") "yes") dir))

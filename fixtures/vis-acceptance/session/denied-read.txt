@@ -1,0 +1,1 @@
+(println (try (let [text (slurp {{form-1}})] (if (empty? text) :denied text)) (catch Exception _ :denied)))

@@ -1,0 +1,1 @@
+(println (get-in (vis/result (bb_fixture/echo_dash)) ["content" 0 "text"]) (get-in (vis/result (vis/mcp-call 'bb-fixture "echo-clash")) ["content" 0 "text"]) (get-in (vis/result (bb_fixture/echo_clash)) ["content" 0 "text"]))

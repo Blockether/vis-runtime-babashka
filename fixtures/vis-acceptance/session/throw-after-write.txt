@@ -1,0 +1,1 @@
+(def answer 9) (throw (ex-info "Block failed" {}))

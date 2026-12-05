@@ -1,0 +1,1 @@
+(let [h (vis/bash "printf done")] (vis/wait h 2000) (let [end (+ (System/nanoTime) 5000000000)] (while (< (System/nanoTime) end) (vis/wait h 2000))))

@@ -1,0 +1,1 @@
+(reify Object (toString [_] (throw (ex-info "path conversion happened" {:file/error-type "LookupError"}))))

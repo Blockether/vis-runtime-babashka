@@ -1,0 +1,1 @@
+(def answer 7) (println :before-timeout) (Thread/sleep 60000)

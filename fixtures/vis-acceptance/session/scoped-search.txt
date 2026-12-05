@@ -1,0 +1,1 @@
+(doseq [[label path] [["absolute" {{form-1}}] ["symlink" "scope-marker-link.txt"]]]  (try (println (str label ": " (vis/grep {:query "scope-marker" :paths [path]})))       (catch Exception e (println (str label ": " (ex-message e))))))(println (str "sweep: " (vis/grep {:query "scope-marker"})))

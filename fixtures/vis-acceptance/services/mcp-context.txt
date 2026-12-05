@@ -1,0 +1,1 @@
+(println (get-in vis/session ["env" "mcp" "servers" "bb-fixture" "status"]))

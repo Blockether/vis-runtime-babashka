@@ -1,0 +1,1 @@
+(try (vis/all (vis/ls ".")) (catch Exception e (println (ex-message e))))

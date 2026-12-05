@@ -1,0 +1,1 @@
+(def answer 9) (println :started) (Thread/sleep 60000)

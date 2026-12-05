@@ -1,0 +1,1 @@
+(ns vis-greeter.core) (defn greet [name] {:user_name name :next {:user_name (if (= name "Ada") name 42)}})

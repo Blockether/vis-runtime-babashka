@@ -1,0 +1,11 @@
+(let [artifact (vis/attach "large.txt")]
+                               (assert (= "reference" (get artifact "storage")))
+                               (assert (= "user" (get artifact "audience")))
+                               (assert (= (get artifact "path") (get (vis/attachment artifact) "path")))
+                               (assert (try (vis/read-attachment artifact) false
+                                            (catch Exception _ true)))
+                               (assert (try (vis/attach "large.txt" {:audience "model"}) false
+                                            (catch Exception _ true)))
+                               (assert (try (vis/attach (byte-array 1025) {:filename "bytes"}) false
+                                            (catch Exception _ true)))
+                               (println :reference-ok))

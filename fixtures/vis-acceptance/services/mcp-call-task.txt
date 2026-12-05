@@ -1,0 +1,1 @@
+(vis/mcp! 'bb-fixture) (println (contains? (vis/contract 'bb_fixture/echo) "properties"))

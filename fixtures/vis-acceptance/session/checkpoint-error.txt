@@ -1,0 +1,1 @@
+(def answer 8) (println :before-error) (throw (ex-info "bad" {}))

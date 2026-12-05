@@ -1,0 +1,1 @@
+(try (vis/ls "." {:limit true}) (catch Exception e (println (ex-message e))))

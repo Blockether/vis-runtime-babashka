@@ -1,0 +1,1 @@
+(require '[cheshire.core :as json]) (println (json/generate-string (mapv vis/contract ['vis/show 'vis/defs 'vis/edit 'vis.ui/button 'vis/grep])))

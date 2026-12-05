@@ -1,0 +1,1 @@
+(ns vis-greeter.core (:require [vis.extension :as vis])) (defn greet [path]   (let [answer (vis/ask-form! {:title "Input" :nodes [{:id "pin" :type :password}]})         handle (get-in answer [:values "pin"])         value (vis/reveal-secret handle)]     (vis/write-secret-file! path value)     {:forgot (vis/forget-secret! handle) :gone (nil? (vis/reveal-secret handle))} ))

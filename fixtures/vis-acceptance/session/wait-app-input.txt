@@ -1,0 +1,14 @@
+(let [app (vis/attach (vis.ui/app "Package input" {:session-id "another-session"}
+                                                            (vis.ui/plaintext "name" {:label "Name"})
+                                                            (vis.ui/table "values" [(vis.ui.table/column "n" "Name")]
+                                                              {:rows [(vis.ui.table/row "r" ["ready"])]})))
+                                           watch (vis.ui/changed app)
+                                           result (vis/result watch 9000)
+                                           events (vis.ui/events app)]
+                                      (assert (= "event" (get result "readiness")))
+                                      (assert (= [["change" "name" "Vis"]]
+                                                 (mapv (juxt #(get % "type") #(get % "node_id") #(get % "value"))
+                                                       (get events "events"))))
+                                      (assert (empty? (get (vis.ui/events app {:after (get events "cursor")}) "events")))
+                                      (vis.ui/close app)
+                                      (println :input-ok))

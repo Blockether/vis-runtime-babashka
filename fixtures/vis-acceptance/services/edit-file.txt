@@ -1,0 +1,1 @@
+(let [f {{form-1}} p (vis/show f {:limit 1})] (spit f "first\r\nsecond-reopened\r\nthird\r\n") (println (clojure.string/includes? (str (vis/next-page p)) "2│ second-reopened") (and (clojure.string/includes? (vis/all p) "2│ second-reopened") (clojure.string/ends-with? (vis/all p 1) "… more lines remain; next starts at 2."))))

@@ -1,0 +1,1 @@
+(println (get vis/session "test_value") (and (string? (:project_root_path vis/roots)) (.endsWith (:fixture_path vis/roots) "/fixture")))

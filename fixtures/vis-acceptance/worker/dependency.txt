@@ -1,0 +1,1 @@
+(ns extdep) (defn prefix [] "Greetings")

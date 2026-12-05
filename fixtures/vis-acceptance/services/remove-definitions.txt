@@ -1,0 +1,1 @@
+(ns-unmap *ns* 'probe) (ns-unmap *ns* 'test-value) (prn (vis/defs))

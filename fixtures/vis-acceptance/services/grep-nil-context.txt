@@ -1,0 +1,1 @@
+(let [p (vis/grep {:query "defn" :paths ["src"] :limit 1 :context 0}) n (vis/next-page p)] (println (some? (:next-offset p)) (not= (str p) (str n))))
