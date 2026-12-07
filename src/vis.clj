@@ -254,7 +254,7 @@
 (defn getenv "Read an environment variable declared by this extension." [name] (context/call! :env name))
 
 (defn host-env
-  "Read a declared name from the host process, not from the workspace."
+  "Read a declared name from the host process, not from the session root."
   [name]
   (context/call! :host-env name))
 
@@ -289,10 +289,10 @@
   (let [row (context/call! :caller nil)]
     {:session-id (get row "session_id") :turn (get row "turn") :is-child (get row "is_child")}))
 
-(defn workspace-root
-  "Return the absolute workspace path for the calling session."
+(defn session-root
+  "Return the absolute root path of the calling session."
   []
-  (context/call! :workspace-root nil))
+  (context/call! :session-root nil))
 
 (defn temp-dir "Return a writable scratch directory for this tool call." [] (context/call! :temp-dir nil))
 
@@ -469,13 +469,13 @@
   ([text] (notify! text {}))
   ([text opts] (context/call! :notify (assoc opts :text text))))
 
-(defn workspace-files
-  "List absolute paths in the workspace that Git tracks or does not ignore."
+(defn vc-files
+  "List absolute paths under the session root that Git tracks or does not ignore."
   []
-  (context/call! :workspace-files nil))
+  (context/call! :vc-files nil))
 
 (defn project-root
-  "Return the absolute path to the extension's project in the calling workspace."
+  "Return the absolute path to the extension's project in the calling session."
   []
   (context/call! :project-root nil))
 

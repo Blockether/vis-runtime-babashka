@@ -243,7 +243,7 @@
         descriptor (wire/parse-json (slurp (io/file source "vis-runtime.json")))
         runtime-id (get descriptor "id")
         install (fs/path home "runtimes" runtime-id (get descriptor "version"))
-        root (str (fs/create-dir (fs/path home "workspace")))
+        root (str (fs/create-dir (fs/path home "root")))
         store (sqlite/db-open! (str (fs/path home "test.db")))
         router (svar/make-router [{:id :lmstudio :api-key "test" :base-url "http://127.0.0.1:1234/v1"
                                    :models [{:name "fixture"}]}])
@@ -252,7 +252,7 @@
         started (promise)
         eval-block @#'process/eval-block!]
     (try
-      (spit (fs/file root "AGENTS.md") "# Fixture workspace\n")
+      (spit (fs/file root "AGENTS.md") "# Fixture root\n")
       (fs/create-dirs (fs/parent install))
       (fs/copy-tree source install {:copy-attributes true})
       (with-redefs-fn {#'packages/platform-token (constantly "windows-x64")}

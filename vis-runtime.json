@@ -1,7 +1,7 @@
 {
   "descriptor_version": 1,
   "id": "babashka",
-  "version": "1.12.226",
+  "version": "1.12.227",
   "display_name": "Babashka",
   "language": "clojure",
   "protocol_version": 1,
@@ -117,7 +117,7 @@
     },
     "prompts": {
       "core": "`bb`, your only tool, runs Babashka in a sandbox. Print output with `println`.\nUse `defn` for helpers and `def` for data. These definitions stay across blocks.\nThe session SDK supplies `vis/defs`, `vis/gather`, `vis/session`, and `vis/roots`.\n",
-      "capabilities": "Use `(vis/defs)` to list guest definitions or `(vis/defs 'helper)` to show a helper.\nUse `(vis/gather #(+ 1 2) #(* 3 4))` to run functions in parallel.\n`vis/session` and `vis/roots` contain the session data and its named workspace paths.\nCall bound tools by their Clojure names. Pass named options in a final keyword map.\nUse `(vis/fold_session key gist)` to fold completed work.\nWhen bound, use `vis/read_session`, `vis/get_session`, and `vis/list_sessions` for session history.\nFor an admitted MCP server, use `(vis/mcp! 'server)` to list tools and bind aliases.\nUse `vis/result` with the reply from `vis/mcp-call`, `vis/mcp-prompts`, or `vis/mcp-prompt`.\n"
+      "capabilities": "Use `(vis/defs)` to list guest definitions or `(vis/defs 'helper)` to show a helper.\nUse `(vis/gather #(+ 1 2) #(* 3 4))` to run functions in parallel.\n`vis/session` and `vis/roots` contain the session data and its named root paths.\nCall bound tools by their Clojure names. Pass named options in a final keyword map.\nUse `(vis/fold_session key gist)` to fold completed work.\nWhen bound, use `vis/read_session`, `vis/get_session`, and `vis/list_sessions` for session history.\nFor an admitted MCP server, use `(vis/mcp! 'server)` to list tools and bind aliases.\nUse `vis/result` with the reply from `vis/mcp-call`, `vis/mcp-prompts`, or `vis/mcp-prompt`.\n"
     }
   }
 }

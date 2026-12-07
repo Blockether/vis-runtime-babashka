@@ -3,7 +3,7 @@
 (def ^:private last-event (atom nil))
 
 (defn- activation [env] (= "tui" (get env "channel")))
-(defn- prompt [env] (str "Use this workspace: " (get env "workspace_root")))
+(defn- prompt [env] (str "Use this session root: " (get env "session_root")))
 (defn- context [env] {:sdk-context {:seen-session (get env "session_id")}})
 (defn- slash-commands--bbsdk-greet [event]
   (let [[person] (get event "args")]

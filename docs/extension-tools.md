@@ -42,8 +42,11 @@ stream after use.
 Use these functions to call the host:
 
 - `caller` returns `:session-id`, `:turn`, and `:is-child` for the calling session.
-- `workspace-root` returns the absolute workspace path, or `nil` if there is no
-  workspace. Use it to resolve relative paths. Do not use the worker directory.
+- `session-root` returns the absolute root path of the session, or `nil` if the
+  session has no root. Use it to resolve relative paths. Do not use the worker
+  directory.
+- `vc-files` returns the absolute paths under the session root that Git tracks
+  or does not ignore, or `nil` if Vis cannot list them.
 - `temp-dir` returns a directory in the session scratch area. The jail permits
   access to this area. Repeated calls in one tool call return the same path.
   Vis removes the directory when the tool call ends. Use `state-dir` for the
@@ -57,7 +60,7 @@ Use these functions to call the host:
 - `setting` reads a setting declared in the extension contract. `getenv` reads
   the effective value of a declared environment name. `host-env` reads that
   name from the host process only. It returns `nil` if the host has no value
-  and reports an error for an undeclared name. It does not read workspace `.env`
+  and reports an error for an undeclared name. It does not read `.env`
   files or configured environment sources.
 - `config` reads an effective Vis config value. It accepts the strings
   `"python.environment"` (`"project"` or `"shared"`) and
@@ -115,11 +118,11 @@ Add callback rows to `vis-extension.json`. Bind by callback ID. For example,
       {:marker :block :reason "Use a final value, not the draft marker."})))
 
 (defn- prompt [env]
-  (str "Work in " (get env "workspace_root") "."))
+  (str "Work in " (get env "session_root") "."))
 ```
 
 - Slash commands receive `args`, `raw`, `channel`, `session_id`,
-  `workspace_root`, and `project_root`. Return text or a map with `:status`,
+  `session_root`, and `project_root`. Return text or a map with `:status`,
   `:title`, `:body`, and `:data`. Use `:status :error` to report a refusal.
 - `:context {:fn #'context-data}` returns a map to merge into the model's
   session data. `:activation {:fn #'active}` returns whether to use the

@@ -13,8 +13,8 @@
   (vis/live! {:op "patch" :view-id (get event "view_id")
               :nodes [(ui/button "done" "Done")]}))
 
-(defn- automations--manual [{:strs [request workspace_root]}]
-  (str request " in " workspace_root))
+(defn- automations--manual [{:strs [request session_root]}]
+  (str request " in " session_root))
 
 (defn- providers--bb-test--get-token-fn [_]
   {:token "test-token" :api-style "openai_responses"})
