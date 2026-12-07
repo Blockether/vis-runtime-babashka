@@ -16,11 +16,11 @@ mkdir -p target
 ./build-package --archive linux-x64 target/package-linux-x64.tar.gz
 ```
 
-Replace `linux-x64` with your platform: `linux-arm64`, `macos-arm64`, `macos-x64`,
-or `windows-x64`. The output directory must not exist. The script downloads the
-interpreter and its license, checks both against `release.lock`, and puts them
-in the package. The package root has `vis-runtime.json` and `bb`. On Windows,
-the executable name is `bb.exe`.
+Replace `linux-x64` with your platform: `linux-arm64`, `macos-arm64`, or
+`windows-x64`. Vis does not support Intel Macs. The output directory must not
+exist. The script downloads the interpreter and its license, checks both against
+`release.lock`, and puts them in the package. The package root has
+`vis-runtime.json` and `bb`. On Windows, the executable name is `bb.exe`.
 
 ## Run sessions
 
