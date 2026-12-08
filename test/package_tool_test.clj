@@ -14,11 +14,14 @@
   ([op request] (tool! op request {}))
   ([op request environment]
    (let [exe (-> (ProcessHandle/current) .info .command (.orElse nil))
-         root (str (fs/parent exe))
+         root (str (fs/parent (fs/absolutize exe)))
          descriptor (json/parse-string (slurp (fs/file root "vis-runtime.json")))
          argv (mapv #(.replace ^String % "${runtime_dir}" root) (get-in descriptor ["commands" "package"]))
-         result @(process/process (conj argv op)
-                                  {:in (if (string? request) request (json/generate-string request))
+         ;; Launch as ./bb, as in the documented package test. Prepare changes directory.
+         relative-exe (str "." File/separator (fs/file-name exe))
+         result @(process/process (conj (assoc argv 0 relative-exe) op)
+                                  {:dir root
+                                   :in (if (string? request) request (json/generate-string request))
                                    :extra-env environment
                                    :out :string :err :string})]
      (when-not (zero? (:exit result)) (throw (ex-info (:err result) result)))

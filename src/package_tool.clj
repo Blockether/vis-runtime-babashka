@@ -174,7 +174,7 @@
 
 (defn- resolve-classpath!
   [^Path config ^Path cache deps]
-  (let [exe (-> (ProcessHandle/current) .info .command (.orElse nil))
+  (let [exe (-> (ProcessHandle/current) .info .command (.orElseThrow) io/file .getAbsolutePath)
         command [exe "--config" (str config) "-Sdeps"
                  (pr-str {:mvn/local-repo (str (.resolve cache "maven"))})]
         options {:dir (str (.getParent config))
