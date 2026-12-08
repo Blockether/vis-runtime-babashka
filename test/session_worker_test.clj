@@ -160,6 +160,23 @@
           (expect (= "invalid_arguments" (get-in (next-frame! host) [:value :error :code])))
           (stop! host 6))))
 
+  (it "binds a var_keyword contract and sends its open names, as session.grep"
+      (let [tool {:tool "fixture.search" :summary "Search."
+                  :contract {:parameters [{:name "spec" :kind "var_keyword" :required false}]}}]
+        (with-worker
+          (fn [host]
+            (hello! host)
+            (bind-tools! host 2 [tool] [])
+            (eval! host 3 "(fixture/search {:query [\"x\"] :paths [\"src\"]})")
+            (expect (= {:id 1 :op "host_call" :call "block-3" :service "fixture.search"
+                        :payload {:query ["x"] :paths ["src"]}}
+                       (next-frame! host)))
+            (host-reply! host {:id 1 :value {"hits" 0}})
+            (expect (= {:hits 0} (get-in (next-frame! host) [:value :value])))
+            (eval! host 4 "(fixture/search 1)")
+            (expect (= "invalid_arguments" (get-in (next-frame! host) [:value :error :code])))
+            (stop! host 5)))))
+
   (it "runs the parent history example from the child prompt"
       (let [guide (-> (slurp "vis-runtime.json") (json/parse-string true)
                       :session :presentation :guides :council_child)

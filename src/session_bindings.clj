@@ -32,12 +32,14 @@
 
 (defn- named-payload
   [params args]
-  (let [positions (remove #(= "keyword_only" (get % "kind")) params)
+  (let [positions (remove #(contains? #{"keyword_only" "var_positional" "var_keyword"} (get % "kind")) params)
+        ;; A `var_keyword` parameter takes the names it does not declare, as Python `**spec`.
+        open? (or (empty? params) (some #(= "var_keyword" (get % "kind")) params))
         aliases (into {} (mapcat (fn [{:strs [name aliases]}]
                                    (map (fn [alias] [alias name]) (cons name aliases)))) params)
         resolve-name #(let [k (key-name %)]
                         (or (get aliases k) (get aliases (some-> k (str/replace "-" "_")))
-                            (when-not (seq params) k)))
+                            (when open? k)))
         tail (peek args)
         options? (and (map? tail) (or (> (count args) (count positions))
                                       (empty? tail)
@@ -63,7 +65,8 @@
                    (every? (fn [{:strs [name aliases kind] :as param}]
                              (and (map? param) (member? name)
                                   (or (nil? aliases) (and (vector? aliases) (every? member? aliases)))
-                                  (contains? #{nil "positional_only" "positional_or_keyword" "keyword_only"} kind)))
+                                  (contains? #{nil "positional_only" "positional_or_keyword" "keyword_only"
+                                               "var_positional" "var_keyword"} kind)))
                            params)
                    (let [names (mapcat #(cons (get % "name") (get % "aliases")) params)]
                      (= (count names) (count (set names)))))
