@@ -1,7 +1,7 @@
 {
   "descriptor_version": 1,
   "id": "babashka",
-  "version": "1.12.228",
+  "version": "1.12.229",
   "display_name": "Babashka",
   "language": "clojure",
   "protocol_version": 1,
@@ -103,7 +103,7 @@
     },
     "presentation": {
       "context_intro": "Read-only snapshot of `vis/session`:",
-      "fold_call": "(println (vis/fold_session {scope} gist))",
+      "fold_call": "(println (vis/fold_session {scope} \"Replace this text with the facts to keep.\"))",
       "guides": {
         "shell": "## Bash\n`(def sh (vis/bash cmd))` starts a command and returns its handle at once. `(vis/result sh 60000)` gives the exit code and output if the process finishes in 60 seconds. Use `(vis/wait sh 60000)` for a bounded wait that can return a running state. Read the current state with `(vis/snapshot sh)` or the last 50 log lines with `(vis/logs sh {:lines 50})`. Send input with `(vis/send sh {:text \"y\" :is_enter true})`. Use Clojure for file and data work. Stop each process that you no longer need with `(vis/cancel sh)`.",
         "mcp": "Use `(get-in vis/session [\"env\" \"mcp\" \"servers\"])` to find the server name. Bind its tools with `(vis/mcp! 'server)`, then read a tool with `(vis/doc 'server/tool)` and call it with `(server/tool {:key value})`. Do not repeat a call that can already have changed data.",
@@ -117,7 +117,7 @@
     },
     "prompts": {
       "core": "`bb`, your only tool, runs Babashka in a sandbox. Print output with `println`.\nUse `defn` for helpers and `def` for data. These definitions stay across blocks.\nThe session SDK supplies `vis/defs`, `vis/gather`, `vis/session`, and `vis/roots`.\n",
-      "capabilities": "Use `(vis/defs)` to list guest definitions or `(vis/defs 'helper)` to show a helper.\nUse `(vis/gather #(+ 1 2) #(* 3 4))` to run functions in parallel.\n`vis/session` and `vis/roots` contain the session data and its named root paths.\nCall bound tools by their Clojure names. Pass named options in a final keyword map.\nUse `(vis/fold_session key gist)` to fold completed work.\nWhen bound, use `(session/read-session)` for session history.\nFor an admitted MCP server, use `(vis/mcp! 'server)` to list tools and bind aliases.\nUse `vis/result` with the reply from `vis/mcp-call`, `vis/mcp-prompts`, or `vis/mcp-prompt`.\n"
+      "capabilities": "Use `(vis/defs)` to list guest definitions or `(vis/defs 'helper)` to show a helper.\nUse `(vis/gather #(+ 1 2) #(* 3 4))` to run functions in parallel.\n`vis/session` and `vis/roots` contain the session data and its named root paths.\nCall bound tools by their Clojure names. Pass named options in a final keyword map.\nRead the provider's measured input and fold hint with `(get vis/session \"utilization\")`. When the hint asks for a fold, use the scope from your last completed tool result and write a gist with facts needed to continue. For example, `(println (vis/fold_session \"-t2/i3\" \"Parser tests passed. Next check the CLI.\"))` folds through turn 2, step 3. Replace the example scope and gist with your own. Check the receipt.\nWhen bound, use `(session/read-session)` for session history.\nFor an admitted MCP server, use `(vis/mcp! 'server)` to list tools and bind aliases.\nUse `vis/result` with the reply from `vis/mcp-call`, `vis/mcp-prompts`, or `vis/mcp-prompt`.\n"
     }
   }
 }

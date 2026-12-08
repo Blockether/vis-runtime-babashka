@@ -1276,6 +1276,24 @@
         calls))
 
 (defdescribe session-coordination
+  (it "runs the fold hint and the shared prompt example in a fresh worker"
+      (let [session (:session (json/parse-string (slurp "vis-runtime.json") true))
+            hint (str/replace (get-in session [:presentation :fold_call]) "{scope}" "\"-t2/i3\"")
+            guide (get-in session [:prompts :capabilities])
+            example (second (re-find #"For example, `([^`]+)`" guide))]
+        (with-worker
+          (fn [host]
+            (hello! host)
+            (bind-tools! host 2 (coordination-rows [["session.fold_session" ["key"] ["gist"]]]) [])
+            (doseq [[call source gist] [[1 hint "Replace this text with the facts to keep."]
+                                        [2 example "Parser tests passed. Next check the CLI."]]]
+              (eval! host (+ 2 call) source)
+              (expect (= {:service "session.fold_session" :payload {:key "-t2/i3" :gist gist}}
+                         (select-keys (next-frame! host) [:service :payload])))
+              (host-reply! host {:id call :value "Folded."})
+              (expect (= "Folded." (str/trim (get-in (second (eval-result! host)) [:value :stdout])))))
+            (stop! host 5)))))
+
   (it "uses the declared services with the legacy history, fold, and Council names"
       (with-worker
         (fn [host]
