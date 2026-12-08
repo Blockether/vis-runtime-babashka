@@ -197,7 +197,11 @@
             (eval! host 4 "(fixture/reflect-value 2)")
             (expect (= (host-call 2 4 {:value 2}) (next-frame! host)))
             (host-reply! host {:id 2 :error error})
-            (expect (= error (get-in (next-frame! host) [:value :error]))))
+            ;; The message names the line of the tool call that failed.
+            (expect (= (assoc error :message (str "The fixture failed.\n\n"
+                                                  "1: (fixture/reflect-value 2)\n"
+                                                  "   ^^^^^^^^^^^^^^^^^^^^^^^^^"))
+                       (get-in (next-frame! host) [:value :error]))))
           (stop! host 5))))
 
   (it "unmaps removed names and refuses captured references even after rebind"
@@ -419,7 +423,11 @@
           (let [[events reply] (eval-result! host)]
             (expect (= "before error" (apply str (map :data events))))
             (expect (= {:id 2 :value {:stdout "before error" :settled false
-                                      :error {:code "eval_error" :message "failure"}}} reply)))
+                                      :error {:code "eval_error"
+                                              :message (str "Exception: failure\n\n"
+                                                            "1: …before\") (binding [*out* *err*] (print \" error\")) (throw (Exception. \"failure\"))\n"
+                                                            "                                                      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^")}}}
+                       reply)))
           (eval! host 3 "#=(+ 1 2)")
           (let [{:keys [error settled]} (:value (next-frame! host))]
             (expect (= "eval_error" (:code error)))
@@ -427,6 +435,39 @@
           (eval! host 4 "(+ 20 22)")
           (expect (= {:id 4 :value {:stdout "" :settled true :value 42}} (next-frame! host)))
           (stop! host 5))))
+
+  (it "names the line where a block failed, so the model can tell which call failed"
+      (with-worker
+        (fn [host]
+          (hello! host)
+          (let [message (fn [id source]
+                          (eval! host id source)
+                          (get-in (second (eval-result! host)) [:value :error :message]))]
+            (expect (= (str "StringIndexOutOfBoundsException: Range [10, 3) out of bounds for length 3\n\n"
+                            "3: (subs s 10)\n   ^^^^^^^^^^^")
+                       (message 2 "(def s \"abc\")\n(clojure.string/index-of s \"a\")\n(subs s 10)")))
+            (expect (= "Unable to resolve symbol: foo\n\n2: (foo 2)\n   ^^^^^^^"
+                       (message 3 "(println 1)\n(foo 2)")))
+            (expect (= "EOF while reading, expected ] to match [ at [1,8]\n\n1: (def x [1 2\n          ^^^^"
+                       (message 4 "(def x [1 2\n(def y 3)")))
+            (expect (= "Unmatched delimiter: )\n\n1: (def x 1))\n            ^"
+                       (message 5 "(def x 1))")))
+            (expect (= "IndexOutOfBoundsException\n\n2:   (nth [1 2] 5))\n     ^^^^^^^^^^^^^"
+                       (message 6 "(do (println 1)\n  (nth [1 2] 5))")))
+            (expect (= "boom {:k 1}\n\n1: (throw (ex-info \"boom\" {:k 1}))\n   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^"
+                       (message 7 "(throw (ex-info \"boom\" {:k 1}))")))
+            (expect (= (str "StringIndexOutOfBoundsException: Range [10, 4) out of bounds for length 4\n\n"
+                            "1: (def t \"żółw\") (subs t 10)\n                  ^^^^^^^^^^^")
+                       (message 8 "(def t \"żółw\") (subs t 10)")))
+            (expect (= "ArithmeticException: Divide by zero\n\n2: (let [x 2]\n   ^^^^^^^^^^"
+                       (message 9 "(def a 1)\n(let [x 2]\n  (/ x 0))")))
+            (expect (= "NullPointerException\n\n2:   (inc nil)\n     ^^^^^^^^^"
+                       (message 10 "(def b 2)\n  (inc nil)")))
+            (expect (= "ArithmeticException: Divide by zero\n\n1: (defn f [] (/ 1 0)) (f)\n                       ^^^"
+                       (message 11 "(defn f [] (/ 1 0)) (f)"))))
+          (eval! host 12 "(+ 20 22)")
+          (expect (= {:id 12 :value {:stdout "" :settled true :value 42}} (next-frame! host)))
+          (stop! host 13))))
 
   (it "emits output before a wait and keeps Unicode across writes and chunks"
       (with-worker
@@ -895,7 +936,8 @@
           (eval! host 5 "(vis/show \"missing.txt\")")
           (check-service! host 2 5 "session.show" {:path "missing.txt"}
                           {:__vis_file_error__ {:kind "FileNotFoundError" :message "The file is missing."}})
-          (expect (= {:code "FileNotFoundError" :message "The file is missing."}
+          (expect (= {:code "FileNotFoundError"
+                      :message "The file is missing.\n\n1: (vis/show \"missing.txt\")\n   ^^^^^^^^^^^^^^^^^^^^^^^^"}
                      (get-in (next-frame! host) [:value :error])))
           (eval! host 6 "(try (vis/show \"missing.txt\") (catch Exception e (:file/error-type (ex-data e))))")
           (expect (= "session.show" (:service (next-frame! host))))
@@ -1070,7 +1112,7 @@
           (expect (= {:state "running"} (get-in (next-frame! host) [:value :value])))
           (eval! host 5 "(vis/result sh 5)")
           (shell-wait! host 3 5 ["sh"] 0.005 (shell-outcome {:status "failed" :note "The log file failed."}))
-          (expect (= {:code "task_failed" :message "The log file failed."}
+          (expect (= {:code "task_failed" :message "The log file failed.\n\n1: (vis/result sh 5)\n   ^^^^^^^^^^^^^^^^^"}
                      (get-in (next-frame! host) [:value :error])))
           (bind-tools! host 6 shell-tools (mapv :tool shell-tools))
           (eval! host 7 "(vis/snapshot sh)")

@@ -252,14 +252,21 @@
              (throw e)))
          (finally (locking lock (swap! pending dissoc id))))))
 
+(defn- bounded ^String [^String s] (subs s 0 (.offsetByCodePoints s 0 (min 4096 (text-size s)))))
+
 (defn- guest-error
-  [code e]
-  (let [message (ex-message e)
-        ^String message (if (str/blank? message) "The evaluation failed." message)
-        data (ex-data e)]
-    (cond-> (fault (if (::sdk/fault data) (:code data) code)
-                   (subs message 0 (.offsetByCodePoints message 0 (min 4096 (text-size message)))))
-      (and (::sdk/fault data) (contains? data :data)) (assoc :data (:data data)))))
+  "The fault of a failed block. With `source`, the message ends with the line
+   where the block stopped, so the model can tell which call failed."
+  ([code e] (guest-error code e nil nil))
+  ([code e source at]
+   (let [data (ex-data e)
+         message (if (::sdk/fault data)
+                   (let [m (ex-message e)] (if (str/blank? m) "The evaluation failed." m))
+                   (guest/error-message e))
+         hint (when source (try (guest/error-hint source e at) (catch Throwable _ nil)))]
+     (cond-> (fault (if (::sdk/fault data) (:code data) code)
+                    (cond-> (bounded message) hint (str "\n\n" (bounded hint))))
+       (and (::sdk/fault data) (contains? data :data)) (assoc :data (:data data))))))
 
 (defn- finish-eval!
   [{:keys [active closing] :as peer} {:keys [id output interrupted]} result]
@@ -284,13 +291,13 @@
     (let [host-slots @slots
           {:keys [session roots]} (sdk/context host-slots)]
       (binding [*out* out *err* out *in* (BufferedReader. (StringReader. "")) *ns* guest
-                *block-id* id vis/session session vis/roots roots
+                *block-id* id vis/session session vis/roots roots guest/*at* (atom nil)
                 context/*context* (services/sdk-context (:tools peer) #(host-call! peer %1 %2 %3) sdk/fail!)
                 vis/*definitions* (partial guest/definitions guest history (excluded-names peer))]
         (let [result (try {:value (guest/read-block guest source
                                                      #(let [value (guest/eval-form guest history %)]
                                                         (.flush out) value))}
-                          (catch Throwable e {:error (guest-error "eval_error" e)}))]
+                          (catch Throwable e {:error (guest-error "eval_error" e source @guest/*at*)}))]
           (if (:error result)
             result
             (try (update result :value wire-value)
