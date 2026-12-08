@@ -160,6 +160,29 @@
           (expect (= "invalid_arguments" (get-in (next-frame! host) [:value :error :code])))
           (stop! host 6))))
 
+  (it "runs the parent history example from the child prompt"
+      (let [guide (-> (slurp "vis-runtime.json") (json/parse-string true)
+                      :session :presentation :guides :council_child)
+            example (second (re-find #"For a missing fact, use `([^`]+)`" guide))
+            tool {:tool "session.read_session" :summary "Read a saved session."
+                  :contract {:parameters [{:name "session_id" :kind "keyword_only"}
+                                          {:name "search" :kind "keyword_only"}]}}]
+        (expect (string? example))
+        (with-worker
+          (fn [host]
+            (hello! host)
+            (bind-tools! host 2 [tool] [])
+            (request! host {:id 3 :op "bind_data"
+                            :slots {:session_context {:session {:agent {:parent_id "parent"}}}}})
+            (expect (= {:id 3 :value nil} (next-frame! host)))
+            (eval! host 4 example)
+            (expect (= {:id 1 :op "host_call" :call "block-4" :service "session.read_session"
+                        :payload {:session_id "parent" :search "words"}}
+                       (next-frame! host)))
+            (host-reply! host {:id 1 :value {"turns" [{"position" 2}]}})
+            (expect (= {:turns [{:position 2}]} (get-in (next-frame! host) [:value :value])))
+            (stop! host 5)))))
+
   (it "gives the guest a typed host fault, with its optional data"
       (with-worker
         (fn [host]
