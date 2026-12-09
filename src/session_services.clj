@@ -201,7 +201,7 @@
   {"path" "paths" "dir" "paths" "dirs" "paths"
    "max_results" "limit" "max_count" "limit" "max_matches" "limit"
    "glob" "include" "globs" "include" "includes" "include" "excludes" "exclude"
-   "context_lines" "context" "regex" "is_regex" "hidden" "is_hidden" "files_only" "is_files_only"})
+   "context_lines" "context" "literal" "is_literal" "hidden" "is_hidden" "files_only" "is_files_only"})
 
 (defn- grep-spec [fail! spec]
   (when-not (map? spec) (fail! "invalid_arguments" "Give one grep options map."))

@@ -844,7 +844,7 @@
 (def ^:private file-tools
   (service-rows
    [["ls" [] ["paths" "options"] "List paths."]
-    ["grep" [] ["query" "paths" "include" "exclude" "is_regex" "context" "limit" "offset"
+    ["grep" [] ["query" "paths" "include" "exclude" "is_literal" "context" "limit" "offset"
                 "is_hidden" "is_ignored" "is_files_only"] "Find files or lines."]
     ["show" ["path"] ["start" "end" "limit"] "Read lines."]
     ["edit" ["path" "old"] ["new"] "Replace text."]
