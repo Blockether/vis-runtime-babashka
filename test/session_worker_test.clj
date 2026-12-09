@@ -1055,14 +1055,14 @@
 
 (def ^:private shell-tools
   (service-rows
-   [["bash" ["options"] [] "Start a shell."]
+   [["shell" ["options"] [] "Start a shell."]
     ["shell_operation" ["handle" "operation" "options"] [] "Operate on a shell."]
     ["shell_wait" ["handles" "timeout"] [] "Wait for the first shell."]]))
 
 (defn- shell-ref [name] {:id (str "task-" name) :token (str "generation-" name)})
 
 (defn- shell-start! [host id block name options]
-  (check-service! host id block "session.bash" {:options options}
+  (check-service! host id block "session.shell" {:options options}
                   (assoc (shell-ref name) :name name
                          :snapshot {:status "running" :out ""} :display "shell: running")))
 
@@ -1090,7 +1090,7 @@
                              "win (vis/logs a {:max-pages 2}) "
                              "first (vis/wait-first [a b] 250) waited (vis/wait a 0) value (vis/result a) "
                              "cancel (vis/cancel b) status (vis/wait b 10)] "
-                             "[(:vis/task (meta a)) (get-in a [\"__vis_shell_task__\" \"name\"]) "
+                             "[(:vis/task (meta a)) (get-in a [\"__vis_shell_task__\" \"kind\"]) (get-in a [\"__vis_shell_task__\" \"name\"]) "
                              "(get s \"status\") (:vis/display (meta s)) send (str page) (:next-offset page) "
                              "(get page \"out\") (str tail) win (= [a] (:done first)) (= [b] (:pending first)) "
                              "(get waited \"state\") (get value \"exit\") cancel (get status \"state\")])"))
@@ -1109,7 +1109,7 @@
             (shell-wait! host 10 3 ["alpha"] 1.0 (shell-outcome final)))
           (shell-operation! host 11 3 "beta" "cancel" {} true)
           (shell-wait! host 12 3 ["beta"] 0.01 (shell-outcome {:status "stopped" :exit 143}))
-          (expect (= [true "alpha" "running" "still running" nil "hello\n" 6 "hello\n" "world\n"
+          (expect (= [true "shell" "alpha" "running" "still running" nil "hello\n" 6 "hello\n" "world\n"
                       "hello\nworld\n" true true "done" 7 true "cancelled"]
                      (get-in (next-frame! host) [:value :value])))
           (let [state (capture! host 4)]

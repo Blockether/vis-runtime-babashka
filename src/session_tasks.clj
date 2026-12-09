@@ -44,7 +44,7 @@
 (defn- snapshot-value [{:strs [snapshot display]}]
   (cond-> snapshot (and (map? snapshot) display) (vary-meta assoc :vis/display display)))
 
-(defn wrap-bash
+(defn wrap-shell
   "Keep the admitted routes with the process reference, not in saved state."
   [invoke admitted options path-value fail!]
   (fn bash
@@ -64,7 +64,7 @@
            {:strs [id name token] :as row} (invoke {"options" (path-value opts)})]
        (if (and (string? id) (string? token))
          (let [ref {"id" id "token" token}]
-           (with-meta {"__vis_shell_task__" (assoc ref "kind" "bash" "name" name
+           (with-meta {"__vis_shell_task__" (assoc ref "kind" "shell" "name" name
                                                    "snapshot" (snapshot-value row))}
              {:vis/task true ::routes {:ref ref :op op :wait wait} ::batch {:ref ref :wait batch}
               ;; Even a handle without both routes must not enter a checkpoint.

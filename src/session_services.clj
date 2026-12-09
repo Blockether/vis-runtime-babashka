@@ -21,7 +21,7 @@
   [id]
   (cond
     (contains? signatures id) ['vis (symbol (subs id (count "session.")))]
-    (= "session.bash" id) ['vis 'bash]
+    (= "session.shell" id) ['vis 'bash]
     (views/member id) ['vis (views/member id)]
     (= "session.shell_operation" id) ['session '_shell-operation]
     (= "session.shell_wait" id) ['session '_shell-wait]
@@ -259,7 +259,7 @@
       "session.apropos" (fn apropos
                           ([] (apropos nil))
                           ([pattern] (apropos-result (invoke {"facts" (discovery-facts tools mcp) "pattern" (str pattern)}))))
-      "session.bash" (tasks/wrap-bash call admitted options path-value fail!)
+      "session.shell" (tasks/wrap-shell call admitted options path-value fail!)
       "session.attach" (views/wrap id (fn [payload] (decode! #(views/attachment-reply payload (invoke payload))))
                                    options fail!)
       (if (views/member id) (views/wrap id call options fail!)
