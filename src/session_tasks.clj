@@ -51,6 +51,10 @@
     ([command] (if (map? command) (bash nil command) (bash command {})))
     ([command opts]
      (let [opts (options opts)
+           stdin (get opts "stdin")
+           ;; JSON carries text only, so stdin bytes go as base64.
+           opts (cond-> opts (bytes? stdin)
+                  (assoc "stdin" {"base64" (.encodeToString (java.util.Base64/getEncoder) ^bytes stdin)}))
            _ (when (and (some? command) (contains? opts "command"))
                (fail! "invalid_arguments" "Give the shell command once."))
            opts (cond-> opts (some? command) (assoc "command" command))

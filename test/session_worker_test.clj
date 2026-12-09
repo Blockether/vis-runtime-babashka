@@ -1083,7 +1083,7 @@
         (fn [host]
           (hello! host)
           (bind-tools! host 2 (into shell-tools (filter #(= "session.page" (:tool %)) file-tools)) [])
-          (eval! host 3 (str "(def a (vis/bash \"printf hello\" {:id \"alpha\" :stdin \"tty\"})) "
+          (eval! host 3 (str "(def a (vis/bash \"printf hello\" {:id \"alpha\" :is-tty true :stdin (.getBytes \"hi\")})) "
                              "(def b (vis/bash {:op \"attach\" :id \"beta\"})) "
                              "(let [s (vis/snapshot a) send (vis/send a {:text \"yes\" :is-enter true}) "
                              "page (vis/logs a {:offset 0 :lines 1}) tail (vis/next-page page) "
@@ -1094,7 +1094,7 @@
                              "(get s \"status\") (:vis/display (meta s)) send (str page) (:next-offset page) "
                              "(get page \"out\") (str tail) win (= [a] (:done first)) (= [b] (:pending first)) "
                              "(get waited \"state\") (get value \"exit\") cancel (get status \"state\")])"))
-          (shell-start! host 1 3 "alpha" {:command "printf hello" :id "alpha" :stdin "tty"})
+          (shell-start! host 1 3 "alpha" {:command "printf hello" :id "alpha" :is_tty true :stdin {:base64 "aGk="}})
           (shell-start! host 2 3 "beta" {:op "attach" :id "beta"})
           (shell-operation! host 3 3 "alpha" "snapshot" {} {:snapshot {:status "running"} :display "still running"})
           (shell-operation! host 4 3 "alpha" "send" {:text "yes" :is_enter true} nil)

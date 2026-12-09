@@ -60,7 +60,7 @@ jobs:
           mkdir "$schema"
           for name in common extension runtime-package runtime-protocol view; do
             curl --retry 3 -fsSL \
-              "https://raw.githubusercontent.com/Blockether/vis/$upstream/packages/vis-contract/resources/vis-contract/schema/$name.json" \
+              "https://raw.githubusercontent.com/Blockether/vis/$upstream/contract/schema/$name.json" \
               -o "$schema/$name.json"
           done
           cmp src/vis/internal/view.json "$schema/view.json"

@@ -17,7 +17,7 @@
       (throw (ex-info "Pin a full Vis commit in UPSTREAM." {})))
     (:out (process/shell {:out :string}
                          "git" "-C" checkout "show"
-                         (str upstream ":packages/vis-contract/resources/vis-contract/" file)))))
+                         (str upstream ":contract/" file)))))
 
 (defn- contract [file]
   (json/parse-string-strict (contract-text file)))

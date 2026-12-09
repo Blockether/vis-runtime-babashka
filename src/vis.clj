@@ -678,6 +678,6 @@
   ([id opts] (speech-value (context/call! :shell-logs [id opts]))))
 
 (defn shell-send!
-  "Send text to the input of an owned shell. Start the shell with :stdin :tty."
+  "Send text to the input of an owned shell. Start the shell with :is-tty true."
   [id text]
   (speech-value (context/call! :shell-send [id {:text text}])))
