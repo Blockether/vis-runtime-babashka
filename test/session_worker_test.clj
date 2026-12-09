@@ -1061,10 +1061,10 @@
 
 (defn- shell-ref [name] {:id (str "task-" name) :token (str "generation-" name)})
 
-(defn- shell-start! [host id block name options]
+(defn- shell-start! [host id block name options & [snapshot]]
   (check-service! host id block "session.shell" {:options options}
                   (assoc (shell-ref name) :name name
-                         :snapshot {:status "running" :out ""} :display "shell: running")))
+                         :snapshot (merge {:status "running" :out ""} snapshot) :display "shell: running")))
 
 (defn- shell-operation! [host id block name operation options reply]
   (check-service! host id block "session.shell_operation"
@@ -1078,12 +1078,43 @@
   {:done [0] :pending [] :finished [{:snapshot snapshot :display (str "shell: " (:status snapshot))}]})
 
 (defdescribe session-tasks
+  (it "returns the finished result from a foreground shell"
+      (with-worker
+        (fn [host]
+          (hello! host)
+          (bind-tools! host 2 shell-tools [])
+          (eval! host 3 "(vis/bash \"printf hello\")")
+          (shell-start! host 1 3 "sh" {:command "printf hello"})
+          (let [final {:id "sh" :status "exited" :exit 0 :out "hello"}]
+            (shell-wait! host 2 3 ["sh"] 30.0 (shell-outcome final))
+            (expect (= final (get-in (next-frame! host) [:value :value]))))
+          (stop! host 4))))
+
+  (it "returns a live shell and log cursor after the foreground wait expires"
+      (with-worker
+        (fn [host]
+          (hello! host)
+          (bind-tools! host 2 shell-tools [])
+          (eval! host 3 "(def sh (vis/bash \"sleep 60\" {:wait 0.001})) sh")
+          (shell-start! host 1 3 "sh" {:command "sleep 60"}
+                        {:id "sh" :log_path "/tmp/shell.log" :next_offset 12 :note "Host note."})
+          (shell-wait! host 2 3 ["sh"] 0.001 {:done [] :pending [0] :finished []})
+          (let [handle (get-in (next-frame! host) [:value :value :__vis_shell_task__])]
+            (expect (= "task-sh" (:id handle)))
+            (expect (= ["sh" "running" "/tmp/shell.log" 12 "Host note. Moved to the background. See session[\"shells\"]."]
+                       ((juxt :id :status :log_path :next_offset :note) (:snapshot handle)))))
+          (eval! host 4 "(vis/result sh 5)")
+          (let [final {:id "sh" :status "exited" :exit 0}]
+            (shell-wait! host 3 4 ["sh"] 0.005 (shell-outcome final))
+            (expect (= final (get-in (next-frame! host) [:value :value]))))
+          (stop! host 5))))
+
   (it "adapts shell lifecycle, results and partial log pages"
       (with-worker
         (fn [host]
           (hello! host)
           (bind-tools! host 2 (into shell-tools (filter #(= "session.page" (:tool %)) file-tools)) [])
-          (eval! host 3 (str "(def a (vis/bash \"printf hello\" {:id \"alpha\" :is-tty true :stdin (.getBytes \"hi\")})) "
+          (eval! host 3 (str "(def a (vis/bash \"printf hello\" {:background true :id \"alpha\" :is-tty true :stdin (.getBytes \"hi\")})) "
                              "(def b (vis/bash {:op \"attach\" :id \"beta\"})) "
                              "(let [s (vis/snapshot a) send (vis/send a {:text \"yes\" :is-enter true}) "
                              "page (vis/logs a {:offset 0 :lines 1}) tail (vis/next-page page) "
@@ -1121,7 +1152,7 @@
         (fn [host]
           (hello! host)
           (bind-tools! host 2 shell-tools [])
-          (eval! host 3 "(def sh (vis/bash \"sleep 1\")) nil")
+          (eval! host 3 "(def sh (vis/bash \"sleep 1\" {:background true})) nil")
           (shell-start! host 1 3 "sh" {:command "sleep 1"})
           (expect (true? (get-in (next-frame! host) [:value :settled])))
           (eval! host 4 "(vis/wait sh 0)")
@@ -1141,7 +1172,7 @@
         (fn [host]
           (hello! host)
           (bind-tools! host 2 shell-tools [])
-          (eval! host 3 "(let [sh (vis/bash \"sleep 1\")] (vis/wait sh 1000))")
+          (eval! host 3 "(vis/bash \"sleep 1\" {:wait 1})")
           (shell-start! host 1 3 "sh" {:command "sleep 1"})
           (expect (= (service-call 2 3 "session.shell_wait" {:handles [(shell-ref "sh")] :timeout 1.0})
                      (next-frame! host)))
@@ -1177,9 +1208,9 @@
         (fn [host]
           (hello! host)
           (bind-tools! host 2 shell-tools [])
-          (eval! host 3 "(let [sh (vis/bash \"sleep 1\")] (vis/result sh 60000))" {:timeout_ms 350})
+          (eval! host 3 "(vis/bash \"sleep 1\" {:wait 60})" {:timeout_ms 350})
           (shell-start! host 1 3 "sh" {:command "sleep 1"})
-          (expect (= (service-call 2 3 "session.shell_wait" {:handles [(shell-ref "sh")] :timeout 60.0})
+          (expect (= (service-call 2 3 "session.shell_wait" {:handles [(shell-ref "sh")] :timeout 30.0})
                      (next-frame! host)))
           (let [reply (next-frame! host)]
             (expect (= [3 false "timeout"] [(:id reply) (get-in reply [:value :settled])

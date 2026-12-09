@@ -44,33 +44,6 @@
 (defn- snapshot-value [{:strs [snapshot display]}]
   (cond-> snapshot (and (map? snapshot) display) (vary-meta assoc :vis/display display)))
 
-(defn wrap-shell
-  "Keep the admitted routes with the process reference, not in saved state."
-  [invoke admitted options path-value fail!]
-  (fn bash
-    ([command] (if (map? command) (bash nil command) (bash command {})))
-    ([command opts]
-     (let [opts (options opts)
-           stdin (get opts "stdin")
-           ;; JSON carries text only, so stdin bytes go as base64.
-           opts (cond-> opts (bytes? stdin)
-                  (assoc "stdin" {"base64" (.encodeToString (java.util.Base64/getEncoder) ^bytes stdin)}))
-           _ (when (and (some? command) (contains? opts "command"))
-               (fail! "invalid_arguments" "Give the shell command once."))
-           opts (cond-> opts (some? command) (assoc "command" command))
-           op (admitted operation-id)
-           wait (admitted wait-id)
-           batch (admitted "session.task_wait")
-           {:strs [id name token] :as row} (invoke {"options" (path-value opts)})]
-       (if (and (string? id) (string? token))
-         (let [ref {"id" id "token" token}]
-           (with-meta {"__vis_shell_task__" (assoc ref "kind" "shell" "name" name
-                                                   "snapshot" (snapshot-value row))}
-             {:vis/task true ::routes {:ref ref :op op :wait wait} ::batch {:ref ref :wait batch}
-              ;; Even a handle without both routes must not enter a checkpoint.
-              ::live (Object.)}))
-         row)))))
-
 (defn completed
   "Wrap a synchronous host reply without inventing a host Task reference."
   [kind value]
@@ -100,6 +73,64 @@
     (when-not (every? #(identical? token (::token (meta (second %)))) routes)
       (fail! "stale_binding" "A shell wait binding is no longer active."))
     (invoke {"handles" (mapv first routes) "timeout" (/ (double millis) 1000.0)})))
+
+(def ^:private foreground-wait-ms 30000)
+
+(def ^:private background-note "Moved to the background. See session[\"shells\"].")
+
+(defn- foreground-budget [fail! seconds]
+  (if (nil? seconds)
+    foreground-wait-ms
+    (do
+      (when-not (and (number? seconds) (Double/isFinite (double seconds)) (<= 0 seconds))
+        (fail! "TypeError" "Give a finite, nonnegative number of seconds for :wait."))
+      (long (Math/ceil (min foreground-wait-ms (* 1000.0 (double seconds))))))))
+
+(defn- foreground-result [fail! handle row millis]
+  (let [{:strs [done finished]} (observe fail! [handle] millis)]
+    (if (seq done)
+      (or (snapshot-value (first finished))
+          (snapshot-value (operate fail! handle "snapshot" {})))
+      ;; The host already tracks the shell. Do not spend another call after the wait.
+      (let [{:strs [note] :as snapshot} (get row "snapshot")
+            note (if (seq note) (str note " " background-note) background-note)]
+        (assoc-in handle ["__vis_shell_task__" "snapshot"]
+                  (snapshot-value {"snapshot" (assoc snapshot "note" note)
+                                   "display" (str (get row "display") "\n" background-note)}))))))
+
+(defn wrap-shell
+  "Keep the admitted routes with the process reference, not in saved state."
+  [invoke admitted options path-value fail!]
+  (fn bash
+    ([command] (if (map? command) (bash nil command) (bash command {})))
+    ([command opts]
+     (let [opts (options opts)
+           background (get opts "background" false)
+           _ (when-not (boolean? background)
+               (fail! "TypeError" "Give a boolean for :background."))
+           millis (when-not (or background (contains? opts "op"))
+                    (foreground-budget fail! (get opts "wait")))
+           opts (dissoc opts "background" "wait")
+           stdin (get opts "stdin")
+           ;; JSON carries text only, so stdin bytes go as base64.
+           opts (cond-> opts (bytes? stdin)
+                  (assoc "stdin" {"base64" (.encodeToString (java.util.Base64/getEncoder) ^bytes stdin)}))
+           _ (when (and (some? command) (contains? opts "command"))
+               (fail! "invalid_arguments" "Give the shell command once."))
+           opts (cond-> opts (some? command) (assoc "command" command))
+           op (admitted operation-id)
+           wait (admitted wait-id)
+           batch (admitted "session.task_wait")
+           {:strs [id name token] :as row} (invoke {"options" (path-value opts)})]
+       (if (and (string? id) (string? token))
+         (let [ref {"id" id "token" token}
+               handle (with-meta {"__vis_shell_task__" (assoc ref "kind" "shell" "name" name
+                                                             "snapshot" (snapshot-value row))}
+                        {:vis/task true ::routes {:ref ref :op op :wait wait} ::batch {:ref ref :wait batch}
+                         ;; Even a handle without both routes must not enter a checkpoint.
+                         ::live (Object.)})]
+           (if (some? millis) (foreground-result fail! handle row millis) handle))
+         row)))))
 
 (defn- general-operation [fail! handle operation]
   (let [{:keys [ref op]} (::general (meta handle))]

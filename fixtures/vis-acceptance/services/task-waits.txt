@@ -1,1 +1,1 @@
-(let [w (council/changed) h (vis/bash "printf sdk-ok") r (vis/wait-first [w h] 3000)] (println (and (seq (:done r)) (= #{w h} (set (concat (:done r) (:pending r))))) (= "sdk-ok" (get (vis/result h 3000) "out")) (vis/cancel h)) (vis/cancel w))
+(let [w (council/changed) h (vis/bash "printf sdk-ok" {:background true}) r (vis/wait-first [w h] 3000)] (println (and (seq (:done r)) (= #{w h} (set (concat (:done r) (:pending r))))) (= "sdk-ok" (get (vis/result h 3000) "out")) (vis/cancel h)) (vis/cancel w))
