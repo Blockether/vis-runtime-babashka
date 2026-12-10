@@ -360,3 +360,118 @@
           (hello! host)
           (send-raw! (:out host) (.getBytes "{\"id\":2,\"id\":3,\"op\":\"shutdown\"}\n" StandardCharsets/UTF_8))
           (expect (nil? (receive! host)))))))
+
+(def shell-tools
+  (mapv (fn [[tool & params]]
+          {:id (str "session." tool) :path ["session" tool]
+           :params (mapv #(hash-map :name % :kind "positional_or_keyword" :required true) params)})
+        [["shell" "options"] ["shell_wait" "handles" "timeout"]
+         ["shell_operation" "handle" "operation" "options"]]))
+
+(defn- configure-shell! [host id revision tools]
+  (expect (= {:id id :value {}}
+             (exchange! host {:id id :op "configure" :revision revision :context {} :tools tools}))))
+
+(defn- shell-reply! [host tool value]
+  (let [frame (receive! host)]
+    (expect (= ["invoke" (str "session." tool)] ((juxt :op :tool) frame)))
+    (send! host {:id (:id frame) :value value})
+    (:args frame)))
+
+(defdescribe session-processes
+  (it "routes both shell namespaces and derefable processes through session shell tasks"
+      (with-peer
+        (fn [host]
+          (hello! host)
+          (configure-shell! host 2 1 shell-tools)
+          (doseq [[i source] (map-indexed vector
+                                '[(babashka.process/sh ["test-command" "argument with spaces"])
+                                  (babashka.process/shell ["test-command" "argument with spaces"] {:out :string :err :string :continue true})
+                                  (clojure.java.shell/sh "test-command" "argument with spaces")
+                                  @(babashka.process/$ {:out :string :err :string} test-command "argument with spaces")
+                                  @(babashka.process/process ["test-command" "argument with spaces"] {:out :string :err :string})])]
+            (eval! host (+ 3 i) (pr-str (list 'select-keys source [:exit :out :err])))
+            (let [handle {:id "owned" :token "secret"}
+                  start (shell-reply! host "shell" (assoc handle :snapshot {:status "running" :pid 431}))]
+              (expect (= (if (str/starts-with? (System/getProperty "os.name") "Windows")
+                           "& 'test-command' 'argument with spaces'" "'test-command' 'argument with spaces'")
+                         (get-in start [:options :command])))
+              (expect (= [handle] (:handles (shell-reply! host "shell_wait"
+                                               {:finished [{:snapshot {:status "exited" :pid 431 :exit 7
+                                                                       :stdout "partial" :stdout_omitted_chars 8
+                                                                       :stderr "error"}}]}))))
+              (expect (= {:handle handle :operation "logs"
+                          :options {:stream "stdout" :offset 0 :max_pages 1000000}}
+                         (shell-reply! host "shell_operation" "complete stdout")))
+              (expect (= {:exit 7 :out "complete stdout" :err "error"}
+                         (get-in (receive! host) [:value :value]))))))))
+
+  (it "writes to the owned task input and closes it before waiting"
+      (with-peer
+        (fn [host]
+          (hello! host)
+          (configure-shell! host 2 1 shell-tools)
+          (eval! host 3 (pr-str '(let [p (babashka.process/process ["test-command"] {:err :out})]
+                                     (with-open [in (:in p)]
+                                       (.write in 195) (.write in 169)
+                                       (with-open [w (clojure.java.io/writer in)] (.write w "input")))
+                                     [(:pid p) (:exit @p) (slurp (:out p))])))
+          (let [handle {:id "owned" :token "secret"}]
+            (expect (true? (get-in (shell-reply! host "shell" (assoc handle :snapshot {:status "running" :pid 431}))
+                                   [:options :is_stdin_open])))
+            (doseq [[text last?] [["é" false] ["input" false] ["" true]]]
+              (expect (= {:handle handle :operation "send" :options {:text text :is_enter false :is_last last?}}
+                         (shell-reply! host "shell_operation" {}))))
+            (expect (= [handle] (:handles (shell-reply! host "shell_wait"
+                                             {:finished [{:snapshot {:status "exited" :exit 0 :out "combined"}}]}))))
+            (expect (= [431 0 "combined"] (let [reply (receive! host)] (or (get-in reply [:value :value]) reply))))))))
+
+  (it "keeps repeated starts separate and cancels only the chosen task"
+      (with-peer
+        (fn [host]
+          (hello! host)
+          (configure-shell! host 2 1 shell-tools)
+          (eval! host 3 (pr-str '(let [opts {:dir "some-dir" :env {:TEST "yes"} :in "null"}
+                                       a (babashka.process/process ["test-command"] opts)
+                                       b (babashka.process/process ["test-command"] opts)]
+                                   (babashka.process/destroy-tree b)
+                                   [(:pid a) (:pid b)])))
+          (let [start (fn [id pid]
+                        (:options (shell-reply! host "shell"
+                                                {:id id :token id :snapshot {:status "running" :pid pid}})))
+                a (start "first" 431)
+                b (start "second" 432)]
+            (expect (not= (:id a) (:id b)))
+            (expect (= {:cwd "some-dir" :env {:TEST "yes"} :stdin {:base64 "bnVsbA=="}}
+                       (select-keys a [:cwd :env :stdin])))
+            (expect (= {:handle {:id "second" :token "second"} :operation "cancel" :options {}}
+                       (shell-reply! host "shell_operation" true)))
+            (expect (= [431 432] (get-in (receive! host) [:value :value])))))))
+
+  (it "sends inherited output to the eval and reports shell failures"
+      (with-peer
+        (fn [host]
+          (hello! host)
+          (configure-shell! host 2 1 shell-tools)
+          (eval! host 3 (pr-str '(try (babashka.process/shell ["test-command"])
+                                    (catch clojure.lang.ExceptionInfo e (:exit (ex-data e))))))
+          (shell-reply! host "shell" {:id "owned" :token "secret"
+                                      :snapshot {:status "exited" :exit 19 :stdout "out" :stderr "err"}})
+          (expect (= ["stdout" "out"] ((juxt :stream :text) (receive! host))))
+          (expect (= ["stderr" "err"] ((juxt :stream :text) (receive! host))))
+          (expect (= 19 (get-in (receive! host) [:value :value]))))))
+
+  (it "refuses each API without the shell binding, even after reconfiguration"
+      (with-peer
+        (fn [host]
+          (hello! host)
+          (configure-shell! host 2 1 shell-tools)
+          (configure-shell! host 3 2 (rest shell-tools))
+          (doseq [[id call] (map-indexed (fn [i call] [(+ 4 i) call])
+                              ["babashka.process/process" "babashka.process/$" "babashka.process/sh"
+                               "babashka.process/shell" "clojure.java.shell/sh"
+                               "babashka.process/pb" "babashka.process/start" "babashka.process/exec"])]
+            (send! host {:id id :op "eval" :revision 2 :source {:text (pr-str (list (symbol call) "test-command"))}})
+            (let [reply (receive! host)]
+              (expect (= "error" (get-in reply [:value :status])))
+              (expect (= "shell_disabled" (get-in reply [:value :fault :code])))))))))

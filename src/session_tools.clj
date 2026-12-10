@@ -107,6 +107,16 @@
     (with-meta (reify IDeref (deref [_] (take! peer ticket call result)))
       {::cancel #(cancel! peer ticket call result) ::ticket ticket ::result result})))
 
+(def ^:private shell-services
+  #{"session.shell" "session.shell_wait" "session.shell_operation"})
+
+(defn shell-invoker [peer revision]
+  (when @(:has-shell peer)
+    (fn [tool args]
+      (when-not (contains? shell-services tool)
+        (wire/fail! "invalid_tool" "Expected a shell service."))
+      @(invoke! peer revision tool args))))
+
 (defn cancel-handle [handle]
   (when-let [f (::cancel (meta handle))] (f)))
 
@@ -211,7 +221,7 @@
       (and (= 2 (count path)) (= "session" (first path))) (conj [['vis (second primary)] tool]))))
 
 (defn configure!
-  [{:keys [guest bindings spaces] :as peer} revision new-context tools]
+  [{:keys [guest bindings spaces has-shell] :as peer} revision new-context tools]
   (let [rows (mapcat #(tool-rows guest %) tools)
         targets (map first rows)
         roots (or (get-in new-context ["access" "filesystem_roots"])
@@ -234,5 +244,6 @@
         (when doc (alter-meta! v assoc :doc doc))
         (swap! spaces conj space)))
     (reset! bindings (set targets))
+    (reset! has-shell (every? (set (map #(get % "id") tools)) shell-services))
     (intern 'vis 'session new-context)
     (intern 'vis 'roots root-paths)))

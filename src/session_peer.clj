@@ -4,7 +4,8 @@
             [session-eval :as guest-eval]
             [session-state :as state]
             [session-tools :as tools]
-            [session-wire :as wire])
+            [session-wire :as wire]
+            [vis.internal.session-process :as processes])
   (:import [java.io BufferedInputStream BufferedReader ByteArrayInputStream OutputStream OutputStreamWriter StringReader]
            [java.nio.charset StandardCharsets]
            [java.util.concurrent ArrayBlockingQueue]))
@@ -102,7 +103,8 @@
                     ^OutputStreamWriter err (output-writer peer ticket "stderr")]
           (binding [*ns* guest *file* (or name "<session>") *out* out *err* err
                     *in* (BufferedReader. (StringReader. ""))
-                    guest-eval/*at* at tools/*ticket* ticket]
+                    guest-eval/*at* at tools/*ticket* ticket
+                    processes/*call* (tools/shell-invoker peer (:revision ticket))]
             (try
               (let [value (guest-eval/read-block guest src #(let [v (eval %)] (.flush out) (.flush err) v))]
                 (assoc (render peer value) :status "ok"))
@@ -285,7 +287,7 @@
         out System/out
         guest (create-ns 'vis.session)
         peer (assoc (wire/transport out) :guest guest :lock (Object.)
-                    :active (atom nil) :phase (atom {}) :bindings (atom #{})
+                    :active (atom nil) :phase (atom {}) :bindings (atom #{}) :has-shell (atom false)
                     :spaces (atom #{'vis 'vis.session})
                     :pending (atom {}) :reverse-id (atom 0))
         writer (wire/daemon "session-write" #(wire/writer! peer))
@@ -293,6 +295,7 @@
     (System/setIn (ByteArrayInputStream. (byte-array 0)))
     (System/setOut System/err)
     (binding [*ns* guest] (refer 'clojure.core))
+    (processes/install!)
     (create-ns 'vis)
     (intern 'vis 'gather tools/gather)
     (intern 'vis 'cancel tools/cancel-handle)
