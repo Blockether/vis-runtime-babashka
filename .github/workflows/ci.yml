@@ -45,7 +45,7 @@ jobs:
           fi
           [[ "${sum%% *}" == "$digest" ]] || { echo "Bad Babashka checksum for $platform" >&2; exit 1; }
           if [[ "$platform" == windows-* ]]; then
-            unzip -p "$install/release" bb.exe > "$install/bb.exe"
+            "$(cygpath -S)/tar.exe" -xOf "$(cygpath -w "$install/release")" bb.exe > "$install/bb.exe"
             chmod +x "$install/bb.exe"
           else
             tar -C "$install" -xzf "$install/release" bb
