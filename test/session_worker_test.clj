@@ -31,14 +31,16 @@
   (let [dir (fs/create-temp-dir (cond-> {:prefix "vis-bb-"} (not (fs/windows?)) (assoc :dir "/tmp")))
         path (str (fs/path dir "s"))
         exe (-> (ProcessHandle/current) .info .command (.orElse nil) fs/absolutize str)
-        root (str (fs/parent exe))
-        argv (if (= role :legacy)
-               [exe "--config" (str root "/bb.edn") "--classpath" root
-                (str (fs/absolutize "test/fixtures/legacy-worker/compiled_session_worker.clj.txt"))
-                path "fixture"]
-               (let [descriptor (json/parse-string (slurp (fs/file root "vis-runtime.json")) true)]
-                 (mapv #(-> % (str/replace "${runtime_dir}" root) (str/replace "${control_socket}" path))
-                       (get-in descriptor [:commands role]))))]
+        root (str (fs/absolutize "src"))
+        package (str (fs/absolutize (or (System/getenv "VIS_BB_TEST_PACKAGE") "src")))
+        argv (case role
+               :extension [exe "--config" (str package "/bb.edn") "--classpath" package
+                           (str package "/extension_worker.clj") path]
+               :legacy [exe "--config" (str root "/bb.edn") "--classpath" root
+                        (str (fs/absolutize "test/fixtures/legacy-worker/compiled_session_worker.clj.txt"))
+                        path "fixture"]
+               :session [exe "--config" (str root "/bb.edn") "--classpath" root
+                         (str root "/session_worker.clj") path])]
     (try (with-open [server (ServerSocketChannel/open StandardProtocolFamily/UNIX)]
            (.bind server (UnixDomainSocketAddress/of path))
            (let [worker (process/process argv
@@ -178,7 +180,7 @@
             (stop! host 5)))))
 
   (it "runs the parent history example from the child prompt"
-      (let [guide (-> (slurp "vis-runtime.json") (json/parse-string true)
+      (let [guide (-> (slurp "test/fixtures/legacy-session-runtime.json") (json/parse-string true)
                       :session :presentation :guides :council_child)
             example (second (re-find #"For a missing fact, use `([^`]+)`" guide))
             tool {:tool "session.read_session" :summary "Read a saved session."
@@ -1434,7 +1436,7 @@
 
 (defdescribe session-coordination
   (it "runs the fold hint and the shared prompt example in a fresh worker"
-      (let [session (:session (json/parse-string (slurp "vis-runtime.json") true))
+      (let [session (:session (json/parse-string (slurp "test/fixtures/legacy-session-runtime.json") true))
             hint (str/replace (get-in session [:presentation :fold_call]) "{scope}" "\"-t2/i3\"")
             guide (get-in session [:prompts :capabilities])
             example (second (re-find #"For example, `([^`]+)`" guide))]
@@ -1647,8 +1649,7 @@
         (expect (= expected (transfer/hex (blake2b/digest (byte-array n)))))))
 
   (it "publishes a converter for the declared archive pins"
-      (let [exe (-> (ProcessHandle/current) .info .command (.orElse nil) fs/absolutize)
-            descriptor (json/parse-string (slurp (fs/file (fs/parent exe) "vis-runtime.json")) true)
+      (let [descriptor (json/parse-string (slurp "test/fixtures/legacy-session-runtime.json") true)
             pins (get-in descriptor [:session :state :migrates_from])]
         (expect (= 3 (count pins)))
         (with-worker
@@ -1725,7 +1726,7 @@
 
 (defdescribe runtime-prompt-rules
   (it "uses the session language and SDK discovery names in its prompt"
-      (let [prompts (get-in (json/parse-string (slurp "vis-runtime.json")) ["session" "prompts"])
+      (let [prompts (get-in (json/parse-string (slurp "test/fixtures/legacy-session-runtime.json")) ["session" "prompts"])
             text (str/join "\n" (vals prompts))]
         (expect (str/includes? text "runs Babashka in a sandbox"))
         (expect (str/includes? text "Use `(vis/defs)`"))

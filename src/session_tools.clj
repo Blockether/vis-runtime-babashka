@@ -1,0 +1,214 @@
+(ns session-tools
+  "Named, revision-checked tool stubs over a single eager invoke lane."
+  (:require [clojure.string :as str]
+            [session-wire :as wire])
+  (:import [clojure.lang IDeref]
+           [java.util.concurrent ArrayBlockingQueue]))
+
+(def ^:dynamic *ticket* nil)
+
+(defn json-value
+  "Normalize bounded native data. Unsupported eval values can still be displayed."
+  [value max-bytes]
+  (let [nodes (volatile! 16384) bytes (volatile! max-bytes)
+        large! #(wire/fail! "value_limit" "The value exceeds its limit.")
+        text (fn [s]
+               (when (or (> (count s) @bytes) (neg? (vswap! bytes - (wire/size s)))) (large!))
+               s)]
+    (letfn [(encode [x depth]
+              (when (or (> depth 32) (neg? (vswap! nodes dec))) (large!))
+              (let [child #(encode % (inc depth))]
+                (cond
+                  (or (nil? x) (boolean? x)) x
+                  (integer? x) (if (<= (- wire/max-id) x wire/max-id) x (large!))
+                  (number? x) (let [n (double x)] (if (Double/isFinite n) n (large!)))
+                  (string? x) (text x)
+                  (keyword? x) (text (subs (str x) 1))
+                  (or (symbol? x) (char? x) (uuid? x)) (text (str x))
+                  (map? x) (reduce-kv (fn [m k v]
+                                       (let [key (cond (keyword? k) (subs (str k) 1)
+                                                       (or (symbol? k) (string? k) (number? k)) (str k)
+                                                       :else (wire/fail! "value_type" "A JSON key must be text."))]
+                                         (when (contains? m key)
+                                           (wire/fail! "value_type" "Duplicate JSON key after normalization."))
+                                         (assoc m (text key) (child v)))) {} x)
+                  (and (coll? x) (not (record? x))) (mapv child x)
+                  :else (wire/fail! "value_type" "This value is not JSON data."))))]
+      (encode value 0))))
+
+(defn- next-id! [{:keys [pending reverse-id]}]
+  (when (>= (count @pending) 128) (wire/fail! "pending_limit" "Too many unsettled tool messages."))
+  (let [id (swap! reverse-id inc)]
+    (when-not (wire/id? id) (wire/fail! "id_limit" "The peer ran out of IDs."))
+    id))
+
+(defn- reverse! [peer frame entry]
+  (let [id (next-id! peer)]
+    (when-not (wire/send! peer (if (= :invoke (:kind entry)) :invoke :urgent) (assoc frame :id id) false)
+      (wire/fail! "backlog_limit" "The invoke does not fit in the send queue."))
+    (swap! (:pending peer) assoc id entry)
+    id))
+
+(defn- wake! [{:keys [^ArrayBlockingQueue updates]}]
+  (.offer updates true))
+
+(defn- cancel! [peer ticket call result]
+  (locking (:lock peer)
+    (when (contains? @(:calls ticket) call)
+      (swap! (:calls ticket) dissoc call)
+      (when (contains? @(:pending peer) call)
+        (swap! (:pending peer) assoc call {:kind :invoke})
+        (reverse! peer {:op "invoke_cancel" :eval (:id ticket) :call call} {:kind :cancel}))
+      (deliver result {"error" {"code" "cancelled" "message" "The tool call was cancelled."}})
+      (wake! ticket)
+      true)))
+
+(defn- take! [peer ticket call result]
+  (try
+    (let [{:strs [value error]} @result]
+      (when error (throw (ex-info (get error "message") {:code (get error "code")})))
+      value)
+    (finally
+      ;; Keep a still-pending call registered after InterruptedException so cleanup sends its cancel.
+      (when (realized? result)
+        (locking (:lock peer) (swap! (:calls ticket) dissoc call))))))
+
+(defn- invoke! [{:keys [lock active limits json] :as peer} revision tool args]
+  (let [limit (get @limits "args_bytes")
+        args (json-value args limit)
+        _ (wire/encode! @json args limit false)
+        result (promise)
+        ticket *ticket*
+        call (locking lock
+               (when-not (and ticket (identical? ticket @active)
+                              (identical? (:thread ticket) (Thread/currentThread))
+                              (= revision (:revision ticket)) (nil? @(:interrupted ticket)))
+                 (wire/fail! "stale_binding" "The tool does not belong to this eval and revision."))
+               (when (>= (count @(:calls ticket)) (get @limits "pending_invokes"))
+                 (wire/fail! "pending_limit" "Deref or cancel earlier calls first."))
+               (when (> (swap! (:invokes ticket) inc) (get @limits "invokes_per_eval"))
+                 (wire/fail! "invoke_limit" "Too many calls in this eval."))
+               (let [id (reverse! peer {:op "invoke" :eval (:id ticket) :revision revision :tool tool :args args}
+                                  {:kind :invoke :result result :ticket ticket})]
+                 (swap! (:calls ticket) assoc id result)
+                 id))]
+    (with-meta (reify IDeref (deref [_] (take! peer ticket call result)))
+      {::cancel #(cancel! peer ticket call result) ::ticket ticket ::result result})))
+
+(defn cancel-handle [handle]
+  (when-let [f (::cancel (meta handle))] (f)))
+
+(defn gather [& handles]
+  (let [ticket *ticket*
+        results (mapv #(when (identical? ticket (::ticket (meta %))) (::result (meta %))) handles)]
+    (when-not (and ticket (every? some? results))
+      (wire/fail! "invalid_handle" "Gather accepts tool handles from this eval."))
+    (try
+      (loop []
+        (if-let [failed (some (fn [[handle result]]
+                                (when (and (realized? result) (contains? @result "error")) handle))
+                              (map vector handles results))]
+          @failed
+          (if (every? realized? results)
+            (mapv deref handles)
+            (do (.take ^ArrayBlockingQueue (:updates ticket)) (recur)))))
+      (catch Throwable e
+        (doseq [handle handles] (cancel-handle handle))
+        (throw e)))))
+
+(defn close-calls! [peer ticket]
+  (let [calls @(:calls ticket)]
+    (doseq [[call result] (sort-by key calls)] (cancel! peer ticket call result))
+    (count calls)))
+
+(defn reverse-reply!
+  [{:keys [pending limits json]} {:strs [id value error] :as frame}]
+  (let [{:keys [kind result ticket]} (get @pending id)]
+    (when-not (and kind (or (= #{"id" "value"} (set (keys frame)))
+                            (and (= #{"id" "error"} (set (keys frame)))
+                                 (map? error) (string? (get error "code")) (string? (get error "message"))))
+                   (or (not= kind :cancel) error (contains? #{"accepted" "already_done"} value)))
+      (wire/fail! "invalid_frame" "Unknown or malformed tool reply."))
+    (wire/encode! @json (if error error value) (get @limits "tool_result_bytes") false)
+    (swap! pending dissoc id)
+    (when result
+      (deliver result frame)
+      (wake! ticket))))
+
+(defn- named [known m]
+  (reduce-kv (fn [out k v]
+               (let [name (cond (string? k) k (keyword? k) (subs (str k) 1)
+                                :else (wire/fail! "invalid_args" "Use names in the keyword map."))
+                     key (if (contains? known name) name (str/replace name "-" "_"))]
+                 (when (contains? out key) (wire/fail! "invalid_args" "A named argument appears twice."))
+                 (assoc out key v))) {} m))
+
+(defn- normalize [params args]
+  (let [positionals (filterv #(contains? #{"positional_only" "positional_or_keyword"} (get % "kind")) params)
+        vararg (some #(when (= "var_positional" (get % "kind")) (get % "name")) params)
+        known (into #{} (map #(get % "name")) params)
+        tail (last args)
+        ;; A lone map can be a positional value. Its recognized keys disambiguate it.
+        options? (and (map? tail)
+                      (or (>= (dec (count args)) (count positionals))
+                          (let [keys (keys (named known tail))]
+                            (and (seq keys) (every? known keys)))))
+        values (if options? (butlast args) args)
+        extra (drop (count positionals) values)
+        kwargs (if options? (named known tail) {})
+        pairs (map #(vector (get %1 "name") %2) positionals values)]
+    (when (and (seq extra) (not vararg)) (wire/fail! "invalid_args" "Too many positional arguments."))
+    (reduce (fn [m [k v]]
+              (when (contains? m k) (wire/fail! "invalid_args" "An argument was passed twice."))
+              (assoc m k v)) kwargs (cond-> (vec pairs) (seq extra) (conj [vararg (vec extra)])))))
+
+(defn- segment? [x]
+  (and (string? x) (<= 1 (wire/size x) 128) (re-matches #"[A-Za-z_][A-Za-z0-9_!?*+<>=.-]*" x)))
+
+(defn- target [guest path]
+  (if (= 1 (count path)) [(ns-name guest) (symbol (first path))]
+      [(symbol (str/join "." (butlast path))) (symbol (last path))]))
+
+(defn- valid-param? [{:strs [name kind required] :as param}]
+  (and (= #{"name" "kind" "required"} (set (keys param))) (segment? name) (boolean? required)
+       (contains? #{"positional_only" "positional_or_keyword" "var_positional" "keyword_only" "var_keyword"} kind)))
+
+(defn- tool-rows [guest {:strs [id path params doc] :as tool}]
+  (when-not (and (map? tool) (every? #{"id" "path" "params" "doc"} (keys tool))
+                 (string? id) (<= 1 (wire/size id) 128)
+                 (vector? path) (seq path) (every? segment? path)
+                 (vector? params) (every? valid-param? params)
+                 (= (count params) (count (set (map #(get % "name") params))))
+                 (or (not (contains? tool "doc")) (string? doc)))
+    (wire/fail! "invalid_tool" "Invalid tool declaration."))
+  (let [primary (target guest path)]
+    ;; Keep the familiar vis/name alias for session services, without loading the SDK.
+    (cond-> [[primary tool]]
+      (and (= 2 (count path)) (= "session" (first path))) (conj [['vis (second primary)] tool]))))
+
+(defn configure!
+  [{:keys [guest bindings spaces] :as peer} revision new-context tools]
+  (let [rows (mapcat #(tool-rows guest %) tools)
+        targets (map first rows)
+        roots (or (get-in new-context ["access" "filesystem_roots"])
+                  (get new-context "filesystem_roots"))
+        root-paths (into {} (keep (fn [{:strs [name path]}] (when (and (string? name) (string? path)) [name path])))
+                         (when (vector? roots) roots))]
+    (when (or (not= (count tools) (count (set (map #(get % "id") tools))))
+              (not= (count targets) (count (set targets))))
+      (wire/fail! "binding_collision" "Two tools claim the same name."))
+    (doseq [[space member :as key] targets]
+      (let [space-ns (find-ns space)]
+        (when (or (and space-ns (not (contains? @spaces space)))
+                  (and space-ns (not (contains? @bindings key)) (ns-resolve space-ns member)))
+          (wire/fail! "binding_collision" (str "A binding already exists at " space "/" member ".")))))
+    (doseq [[space member :as key] @bindings :when (not (some #{key} targets))]
+      (when-let [space-ns (find-ns space)] (ns-unmap space-ns member)))
+    (doseq [[[space member] {:strs [id doc params]}] rows]
+      (let [space-ns (or (find-ns space) (create-ns space))
+            v (intern space-ns member (fn [& args] (invoke! peer revision id (normalize params args))))]
+        (when doc (alter-meta! v assoc :doc doc))
+        (swap! spaces conj space)))
+    (reset! bindings (set targets))
+    (intern 'vis 'session new-context)
+    (intern 'vis 'roots root-paths)))

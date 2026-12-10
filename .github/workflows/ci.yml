@@ -31,15 +31,39 @@ jobs:
             Windows-X64) platform=windows-x64 ;;
             *) echo "Unsupported runner: $RUNNER_OS-$RUNNER_ARCH" >&2; exit 1 ;;
           esac
+          # Install the pinned system interpreter for the tests, not in the package.
+          read -r version _ < release.lock
+          read -r _ suffix digest <<< "$(awk -v platform="$platform" '$1 == platform { print }' release.lock)"
+          [[ "$digest" =~ ^[0-9a-f]{64}$ ]]
+          install="$RUNNER_TEMP/vis-bb-bin"
+          mkdir "$install"
+          curl --retry 3 -fsSL "https://github.com/babashka/babashka/releases/download/v$version/babashka-$version-$suffix" -o "$install/release"
+          if command -v sha256sum > /dev/null; then
+            sum="$(sha256sum "$install/release")"
+          else
+            sum="$(shasum -a 256 "$install/release")"
+          fi
+          [[ "${sum%% *}" == "$digest" ]]
+          if [[ "$platform" == windows-* ]]; then
+            unzip -p "$install/release" bb.exe > "$install/bb.exe"
+            chmod +x "$install/bb.exe"
+          else
+            tar -C "$install" -xzf "$install/release" bb
+          fi
+          export PATH="$install:$PATH"
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            cygpath -w "$install" >> "$GITHUB_PATH"
+          else
+            echo "$install" >> "$GITHUB_PATH"
+          fi
           package="$RUNNER_TEMP/vis-babashka-package"
           ./build-package "$platform" "$package"
           test -f "$package/vis-runtime.json"
-          bb="$package/bb"
-          if [[ "$platform" == windows-* ]]; then bb="$package/bb.exe"; fi
-          test -x "$bb"
+          test ! -e "$package/bb" && test ! -e "$package/bb.exe"
+          export VIS_BB_TEST_PACKAGE="$package"
           export VIS_SESSION_TEST_FRAMES="$RUNNER_TEMP/session-frames.jsonl"
           export VIS_UI_TEST_VIEW="$RUNNER_TEMP/session-view.json"
-          "$bb" --config bb-test.edn test
+          bb --config bb-test.edn test
       - name: Replay the pinned SDK exchanges
         run: |
           upstream="$(cat UPSTREAM)"
@@ -47,18 +71,15 @@ jobs:
           vis="$RUNNER_TEMP/vis-sdk-contract"
           git init "$vis"
           git -C "$vis" fetch --depth 1 https://github.com/Blockether/vis "$upstream"
-          package="$RUNNER_TEMP/vis-babashka-package"
-          bb="$package/bb"
-          if [[ "$RUNNER_OS" == Windows ]]; then bb="$package/bb.exe"; fi
-          VIS_CHECKOUT="$vis" "$bb" --config bb-test.edn conformance
+          VIS_CHECKOUT="$vis" bb --config bb-test.edn conformance
       - name: Validate the descriptor, session frames, and UI fixture
         if: runner.os == 'Linux'
         run: |
-          upstream="$(cat UPSTREAM)"
+          upstream="$(cat RUNTIME_UPSTREAM)"
           [[ "$upstream" =~ ^[0-9a-f]{40}$ ]]
           schema="$RUNNER_TEMP/vis-schema"
           mkdir "$schema"
-          for name in common extension runtime-package runtime-protocol view; do
+          for name in common extension runtime-package runtime-protocol runtime-session-v2 view; do
             curl --retry 3 -fsSL \
               "https://raw.githubusercontent.com/Blockether/vis/$upstream/contract/schema/$name.json" \
               -o "$schema/$name.json"
@@ -109,11 +130,11 @@ jobs:
               if not separator:
                   document, rule = "runtime-protocol", definition
               ref = {"$ref": f"{schemas[document]['$id']}#/$defs/{rule}"}
-              Draft202012Validator(ref, registry=registry).validate(frame)
+              validator(ref, registry=registry).validate(frame)
           view = {"$ref": f"{schemas['view']['$id']}#/$defs/component"}
           Draft202012Validator(view, registry=registry).validate(json.loads(Path(sys.argv[4]).read_text()))
           PY
-      - name: Verify the release pin for each platform
+      - name: Verify the source archive for each platform
         if: runner.os == 'Linux'
         run: |
           {
@@ -121,6 +142,6 @@ jobs:
             while read -r platform _; do
               archive="$RUNNER_TEMP/vis-babashka-$platform.tar.gz"
               ./build-package --archive "$platform" "$archive"
-              python3 test/check_archives.py "$platform" "$archive"
+              python3 test/check_archives.py "$archive"
             done
           } < release.lock

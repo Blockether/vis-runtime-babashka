@@ -14,12 +14,9 @@
   ([op request] (tool! op request {}))
   ([op request environment]
    (let [exe (-> (ProcessHandle/current) .info .command (.orElse nil))
-         root (str (fs/parent (fs/absolutize exe)))
-         descriptor (json/parse-string (slurp (fs/file root "vis-runtime.json")))
-         argv (mapv #(.replace ^String % "${runtime_dir}" root) (get-in descriptor ["commands" "package"]))
-         ;; Launch as ./bb, as in the documented package test. Prepare changes directory.
-         relative-exe (str "." File/separator (fs/file-name exe))
-         result @(process/process (conj (assoc argv 0 relative-exe) op)
+         root (str (fs/absolutize (or (System/getenv "VIS_BB_TEST_PACKAGE") "src")))
+         argv [exe "--config" (str root "/bb.edn") (str root "/package_tool.clj") op]
+         result @(process/process argv
                                   {:dir root
                                    :in (if (string? request) request (json/generate-string request))
                                    :extra-env environment

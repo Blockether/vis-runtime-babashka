@@ -2,13 +2,13 @@
   "The legacy session checkpoint codec for the stand-alone worker."
   (:require [cheshire.core :as json]
             [clojure.string :as str]
+            [session-data :as data]
             [session-eval :as guest-eval]
             [session-transfer :as transfer])
   (:import [java.io BufferedReader ByteArrayOutputStream OutputStream OutputStreamWriter StringReader]
            [java.nio ByteBuffer]
            [java.nio.charset StandardCharsets]
-           [java.util Base64]
-           [java.util.regex Pattern]))
+           [java.util Base64]))
 
 (def ^:private ^:const max-entries 1024)
 
@@ -29,90 +29,14 @@
 (defn- text-at-most? [x ^long n]
   (and (string? x) (<= (.codePointCount ^String x 0 (.length ^String x)) n)))
 
-;; Keep these tags and their order equal to the shipped worker's codec.
-(defn- tagged [tag payload] {"type" tag "value" payload})
-
 (defn- stored-order
   [data]
   (cond (map? data) {"value" (stored-order (get data "value")) "type" (get data "type")}
         (vector? data) (mapv stored-order data)
         :else data))
 
-(defn- encode-value
-  [value ^long depth remaining form?]
-  (when (or (> depth 64) (neg? (long (vswap! remaining #(dec (long %))))))
-    (throw (ex-info "Checkpoint value exceeds its limits." {})))
-  (let [encode #(encode-value % (inc depth) remaining form?)]
-    (if-some [m (meta value)]
-      (tagged "metadata" [(encode (with-meta value nil)) (encode m)])
-      (cond (or (nil? value) (boolean? value) (string? value)) value
-            (instance? clojure.lang.BigInt value) (tagged "bigint" (str value))
-            (and (integer? value) (<= -9007199254740991 value 9007199254740991)) value
-            (integer? value) (tagged "integer" (str value))
-            (ratio? value) (tagged "ratio" [(str (numerator value)) (str (denominator value))])
-            (decimal? value) (tagged "decimal" (str value))
-            (and (float? value) (or form? (Double/isFinite (double value)))) (tagged "float" (str value))
-            (keyword? value) (tagged "keyword" (subs (str value) 1))
-            (symbol? value) (tagged "symbol" (str value))
-            (char? value) (tagged "character" (str value))
-            (uuid? value) (tagged "uuid" (str value))
-            (inst? value) (tagged "instant" (str (inst-ms value)))
-            (record? value) (throw (ex-info "Checkpoint records are not supported." {}))
-            (map? value) (tagged "map" (mapv (fn [[k v]] [(encode k) (encode v)]) value))
-            (vector? value) (mapv encode value)
-            (or (list? value) (and form? (seq? value))) (tagged "list" (mapv encode value))
-            (and form? (instance? Pattern value)) (tagged "pattern" [(.pattern ^Pattern value) (.flags ^Pattern value)])
-            (set? value) (tagged "set" (mapv encode value))
-            :else (throw (ex-info "Checkpoint value is not supported." {}))))))
-
-(defn- pair? [x] (and (vector? x) (= 2 (count x))))
-
-(defn- decode-tagged
-  [tag payload decode]
-  (when-not (case tag
-              ("bigint" "integer" "decimal" "float" "keyword" "symbol" "uuid" "instant") (string? payload)
-              "character" (and (string? payload) (= 1 (count payload)))
-              "ratio" (and (pair? payload) (every? string? payload))
-              "map" (and (vector? payload) (every? pair? payload))
-              ("list" "set") (vector? payload)
-              "pattern" (and (pair? payload) (string? (first payload)) (integer? (second payload)))
-              "metadata" (pair? payload)
-              false)
-    (invalid!))
-  (case tag
-    "bigint" (bigint payload)
-    "integer" (Long/parseLong payload)
-    "ratio" (let [[n d] payload] (apply / [(bigint n) (bigint d)]))
-    "decimal" (bigdec payload)
-    "float" (Double/parseDouble payload)
-    "keyword" (keyword payload)
-    "symbol" (symbol payload)
-    "character" (first payload)
-    "uuid" (or (parse-uuid payload) (invalid!))
-    "instant" (java.util.Date. (Long/parseLong payload))
-    "map" (into {} (map (fn [[k v]] [(decode k) (decode v)])) payload)
-    "list" (apply list (map decode payload))
-    "pattern" (let [[pattern flags] payload] (Pattern/compile pattern (int flags)))
-    "set" (into #{} (map decode) payload)
-    "metadata" (let [[value m] payload
-                     metadata (decode m)]
-                 (when-not (map? metadata) (invalid!))
-                 (with-meta (decode value) metadata))))
-
-(defn- decode-value
-  [data ^long depth remaining]
-  (when (or (> depth 64) (neg? (long (vswap! remaining #(dec (long %))))))
-    (throw (ex-info "Checkpoint value exceeds its limits." {})))
-  (let [decode #(decode-value % (inc depth) remaining)]
-    (cond (vector? data) (mapv decode data)
-          (map? data) (do (when-not (= #{"type" "value"} (set (keys data))) (invalid!))
-                          (decode-tagged (get data "type") (get data "value") decode))
-          (or (nil? data) (boolean? data) (string? data)
-              (and (integer? data) (<= -9007199254740991 data 9007199254740991))) data
-          :else (invalid!))))
-
 (defn- serializable [value]
-  (try [(encode-value value 0 (volatile! 100000) false)]
+  (try [(data/encode-value value 0 (volatile! 100000) false)]
        (catch Exception _ nil)))
 
 (defn- json-text
@@ -135,7 +59,7 @@
 
 (defn- source-text
   [forms chunked?]
-  (let [source (json-text {"forms" (map #(encode-value % 0 (volatile! 100000) true) forms)}
+  (let [source (json-text {"forms" (map #(data/encode-value % 0 (volatile! 100000) true) forms)}
                           transfer/source-limit source-limit! {})]
     (when (and (not chunked?) (not (text-at-most? source max-source))) (source-limit!))
     source))
@@ -234,7 +158,7 @@
             (invalid!))
           (into []
                 (keep (fn [data]
-                        (let [form (decode-value data 0 (volatile! 100000))
+                        (let [form (data/decode-value data 0 (volatile! 100000))
                               [head sym] (when (seq? form) form)]
                           (cond
                             (guest-eval/helper-op? head) (do (when-not (and (symbol? sym) (not (namespace sym)))
@@ -252,7 +176,7 @@
         (count-within-limit! values)
         {:bindings (into [] (keep (fn [[s data]]
                                     (let [sym (value-name s)
-                                          value (decode-value (parse-one (if chunked? (transfer/utf8 data) (decode-bytes data)))
+                                          value (data/decode-value (parse-one (if chunked? (transfer/utf8 data) (decode-bytes data)))
                                                               0 (volatile! 100000))]
                                       (when-not (contains? excluded sym) [sym value])))) values)
          :forms (restore-forms source excluded chunked?)}

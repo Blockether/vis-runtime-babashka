@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build one Vis runtime package from the pinned Babashka release.
+# Build one Vis runtime package for a system Babashka interpreter.
 set -euo pipefail
 
 archive=0
@@ -13,44 +13,24 @@ done
 platform="$1"
 output="$2"
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-read -r version license_digest < "$root/release.lock"
-read -r _ suffix digest <<< "$(awk -v platform="$platform" '$1 == platform { print }' "$root/release.lock")"
-[[ "$digest" =~ ^[0-9a-f]{64}$ ]] || { echo "No Babashka pin for $platform" >&2; exit 1; }
+case "$platform" in
+  linux-arm64|linux-x64|macos-arm64|windows-x64) ;;
+  *) echo "Unsupported platform: $platform" >&2; exit 1 ;;
+esac
 
 scratch="$(mktemp -d "${TMPDIR:-/tmp}/vis-babashka-package.XXXXXX")"
 trap 'rm -rf "$scratch"' EXIT
-verify() {
-  local sum
-  # Git Bash on Windows has sha256sum, not shasum.
-  if command -v sha256sum > /dev/null; then sum="$(sha256sum "$1")"; else sum="$(shasum -a 256 "$1")"; fi
-  [[ "${sum%% *}" == "$2" ]] || {
-    echo "Babashka checksum does not match: $1" >&2; exit 1;
-  }
-}
 mkdir "$scratch/package"
-curl --retry 3 -fsSL "https://github.com/babashka/babashka/releases/download/v$version/babashka-$version-$suffix" -o "$scratch/release"
-verify "$scratch/release" "$digest"
-curl --retry 3 -fsSL "https://raw.githubusercontent.com/babashka/babashka/v$version/LICENSE" -o "$scratch/package/LICENSE"
-verify "$scratch/package/LICENSE" "$license_digest"
-if [[ "$suffix" == *.zip ]]; then
-  exe=bb.exe
-  unzip -p "$scratch/release" "$exe" > "$scratch/package/$exe"
-else
-  exe=bb
-  tar -xOzf "$scratch/release" "$exe" > "$scratch/package/$exe"
-fi
-chmod 0755 "$scratch/package/$exe"
+cp "$root/LICENSE" "$scratch/package/"
 # Keep the Clojure namespace paths in the package.
 sources=(vis.clj bb.edn package_tool.clj extension_worker.clj extension_bindings.clj
-         session_worker.clj session_eval.clj session_bindings.clj session_checkpoint.clj
-         session_services.clj session_tasks.clj session_views.clj session_coordination.clj
-         session_transfer.clj session_migration.clj legacy_blake2b.clj)
+         session_peer.clj session_wire.clj session_tools.clj session_eval.clj session_data.clj session_state.clj)
 for source in "${sources[@]}"; do
   cp "$root/src/$source" "$scratch/package/"
 done
 cp "$root/vis-runtime.json" "$scratch/package/"
 cp -R "$root/src/vis" "$scratch/package/vis"
-files=("$exe" LICENSE vis-runtime.json "${sources[@]}")
+files=(LICENSE vis-runtime.json "${sources[@]}")
 while IFS= read -r source; do
   files+=("${source#./}")
 done < <(cd "$scratch/package" && find ./vis -type f | LC_ALL=C sort)
