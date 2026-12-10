@@ -6,8 +6,7 @@
             [vis :as sdk]
             [vis.internal.context :as context]
             [vis.internal.wire :as wire])
-  (:import [java.net UnixDomainSocketAddress]
-           [java.nio.channels Channels SocketChannel]
+  (:import [java.io ByteArrayInputStream]
            [java.util Base64]))
 
 (defn- read-frame
@@ -169,7 +168,8 @@
               (reset! stopped true)
               (doseq [call (keys @calls)] (drop-call! call)))))))))
 
-(with-open [socket (SocketChannel/open (UnixDomainSocketAddress/of ^String (first *command-line-args*)))
-            in (io/reader (Channels/newInputStream socket) :encoding "UTF-8")
-            out (io/writer (Channels/newOutputStream socket) :encoding "UTF-8")]
+(let [in (io/reader System/in :encoding "UTF-8")
+      out (io/writer System/out :encoding "UTF-8")]
+  (System/setIn (ByteArrayInputStream. (byte-array 0)))
+  (System/setOut System/err)
   (serve! in out))

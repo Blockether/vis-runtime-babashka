@@ -46,8 +46,7 @@
       "${runtime_dir}/bb.edn",
       "--classpath",
       "${runtime_dir}",
-      "${runtime_dir}/extension_worker.clj",
-      "${control_socket}"
+      "${runtime_dir}/extension_worker.clj"
     ],
     "session": [
       "${bb}",

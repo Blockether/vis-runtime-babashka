@@ -48,7 +48,6 @@ def check_descriptor():
         "--classpath",
         "${runtime_dir}",
         "${runtime_dir}/session_peer.clj",
-        "${control_socket}",
     ]
     windows = descriptor.get("platforms", {}).get("windows-x64", {})
     assert "session" not in windows.get("unavailable", [])

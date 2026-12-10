@@ -4,11 +4,8 @@
             [cheshire.core :as json]
             [clojure.java.io :as io]
             [lazytest.core :refer [defdescribe expect it]])
-  (:import [java.io BufferedReader]
+  (:import [java.io BufferedReader OutputStream]
            [java.lang ProcessHandle]
-           [java.net StandardProtocolFamily UnixDomainSocketAddress]
-           [java.nio ByteBuffer]
-           [java.nio.channels Channels ServerSocketChannel SocketChannel]
            [java.nio.charset StandardCharsets]))
 
 (defn- awaited!
@@ -20,26 +17,19 @@
 
 (defn- with-peer
   [test!]
-  ;; A short directory keeps the Unix socket path inside its length limit on macOS.
-  ;; Windows has no /tmp, and its temporary directory path is short enough.
-  (let [dir (fs/create-temp-dir (cond-> {:prefix "vis-bb-"} (not (fs/windows?)) (assoc :dir "/tmp")))
-        path (str (fs/path dir "s"))
+  (let [dir (fs/create-temp-dir {:prefix "vis-bb-"})
         exe (-> (ProcessHandle/current) .info .command (.orElse nil) fs/absolutize str)
         package (str (fs/absolutize (or (System/getenv "VIS_BB_TEST_PACKAGE") "src")))
         argv [exe "--config" (str package "/bb.edn") "--classpath" package
-              (str package "/extension_worker.clj") path]]
-    (try (with-open [server (ServerSocketChannel/open StandardProtocolFamily/UNIX)]
-           (.bind server (UnixDomainSocketAddress/of path))
-           (let [worker (process/process argv
-                                         {:dir (str dir) :out :string :err :string})]
-             (try (with-open [socket (awaited! (future (.accept server)))
-                              in (io/reader (Channels/newInputStream socket) :encoding "UTF-8")]
-                    (test! {:socket socket :in in :worker worker :dir dir}))
-                  (catch Throwable e
-                    (when-let [exit (deref worker 50 nil)]
-                      (binding [*out* *err*] (println (:err exit))))
-                    (throw e))
-                  (finally (process/destroy-tree worker)))))
+              (str package "/extension_worker.clj")]]
+    (try (let [worker (process/process argv {:dir (str dir) :err :string})]
+           (try (with-open [in (io/reader (:out worker) :encoding "UTF-8") out (:in worker)]
+                  (test! {:out out :in in :worker worker :dir dir}))
+                (catch Throwable e
+                  (when-let [exit (deref worker 50 nil)]
+                    (binding [*out* *err*] (println (:err exit))))
+                  (throw e))
+                (finally (process/destroy-tree worker) @worker)))
          (finally (fs/delete-tree dir)))))
 
 (defn- record!
@@ -48,9 +38,9 @@
     (spit path (str (json/generate-string [definition frame]) "\n") :append true)))
 
 (defn- send-bytes!
-  [{:keys [^SocketChannel socket]} raw]
-  (let [buffer (ByteBuffer/wrap raw)]
-    (while (.hasRemaining buffer) (.write socket buffer))))
+  [{:keys [^OutputStream out]} ^bytes raw]
+  (.write out raw 0 (alength raw))
+  (.flush out))
 
 (defn- raw! [host text] (send-bytes! host (.getBytes ^String text StandardCharsets/UTF_8)))
 
@@ -91,7 +81,7 @@
       (with-peer
         (fn [{:keys [dir] :as host}]
           (spit (fs/file dir "fixture.clj")
-                "(ns fixture (:require [vis :as vis])) (vis/defasync probe [] (vis/state-dir))")
+                "(ns fixture (:require [vis :as vis])) (vis/defasync probe [] (.println System/out \"not a frame\") (vis/state-dir))")
           (request! host {:id 1 :op "hello" :role "extension" :protocol_version 1 :limits {}})
           (expect (= 1 (:id (next-frame! host))))
           (request! host {:id 2 :op "bind" :package_dir (str dir) :implementation "fixture.clj#fixture"

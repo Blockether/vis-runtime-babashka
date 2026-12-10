@@ -66,7 +66,7 @@ against `RUNTIME_UPSTREAM`.
   without running the extension. `files` reads classpath paths from the
   extension's `bb.edn`. `prepare` resolves dependencies in `cache_dir` and copies
   artifacts to `out_dir`. The snapshot stays read-only.
-- `src/extension_worker.clj` serves `vis-runtime/1` over the control socket. It loads
+- `src/extension_worker.clj` serves the extension protocol over stdin and stdout. It loads
   the extension at `bind`. It reads `prepared.classpath` in order and resolves
   paths relative to the snapshot and artifacts. `classpath.json` is for legacy
   installs.
@@ -75,7 +75,7 @@ against `RUNTIME_UPSTREAM`.
 - When you update `UPSTREAM`, copy `schema/view.json` from the Vis contract at
   that commit to `src/vis/internal/view.json`. The builders read defaults and
   bounds from this file. The replay check verifies the copy.
-- `src/session_peer.clj` serves sessions. It uses `session_tools.clj` for generic
+- `src/session_peer.clj` serves sessions over stdin and stdout. It uses `session_tools.clj` for generic
   invokes and `session_state.clj` for bulk state. The gateway owns supervision,
   shells, tasks, and checkpoint scheduling.
 - `test/` contains tests for the adapters, package tool, and SDK.
