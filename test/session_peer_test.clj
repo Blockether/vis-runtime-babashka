@@ -142,7 +142,7 @@
           (hello! host)
           (configure! host)
           (eval! host 3 "(.println System/out \"not a frame\") (println \"guest\") nil")
-          (expect (= "guest\n" (:text (receive! host))))
+          (expect (= (str "guest" (System/lineSeparator)) (:text (receive! host))))
           (expect (= "ok" (get-in (receive! host) [:value :status])))
           (expect (= {:id 4 :value {}} (exchange! host {:id 4 :op "shutdown"})))
           (expect (nil? (receive! host))))))
