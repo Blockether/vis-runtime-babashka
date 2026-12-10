@@ -277,29 +277,32 @@
             (swap! pending dissoc id)
             (deliver reply {"error" error})))))))
 
+(defn- await-tool!
+  "Keep the eval's interrupt fault even after EOF detaches its ticket."
+  [signal interruption]
+  (let [value (try @signal (catch InterruptedException e e))]
+    (when-let [error @interruption] (sdk/fail! (update-keys error name)))
+    (if (instance? InterruptedException value) (throw value) value)))
+
 (defn- start-tool!
   [{:keys [lock active] :as peer} tool call!]
   (let [entry {:tool tool :at (some-> guest/*at* deref) :wire (atom nil)
                :cancelled (atom false) :started (promise) :result (promise)}
         {:keys [started result]} entry
         key (Object.)
-        calls (locking lock
-                (let [{:keys [id calls]} @active]
-                  (when-not (and *block-id* (= *block-id* id) (some? @calls))
-                    (sdk/fail! "no_active_block" "The call does not belong to the active block."))
-                  (when (>= (count @calls) 1024)
-                    (sdk/fail! "pending_limit" "Deref or cancel earlier tool calls first."))
-                  (swap! calls assoc key entry)
-                  calls))
+        {:keys [calls interruption]} (locking lock
+                                       (let [{:keys [id calls] :as ticket} @active]
+                                         (when-not (and *block-id* (= *block-id* id) (some? @calls))
+                                           (sdk/fail! "no_active_block" "The call does not belong to the active block."))
+                                         (when (>= (count @calls) 1024)
+                                           (sdk/fail! "pending_limit" "Deref or cancel earlier tool calls first."))
+                                         (swap! calls assoc key entry)
+                                         ticket))
         take! (fn []
                 (try
-                  (let [{:keys [value error]} @result]
+                  (let [{:keys [value error]} (await-tool! result interruption)]
                     (when @(:cancelled entry) (sdk/fail! "cancelled" "The tool call was cancelled."))
                     (if error (throw error) value))
-                  (catch InterruptedException e
-                    (if-let [error (get-in @active [:interrupted :error])]
-                      (sdk/fail! (update-keys error name))
-                      (throw e)))
                   (finally (swap! calls dissoc key))))
         cancel! (fn []
                   (locking lock
@@ -314,7 +317,7 @@
         (let [out (try {:value (call!)} (catch Throwable e {:error e}))]
           (deliver result out)
           (deliver started out))))
-    @started
+    (await-tool! started interruption)
     (with-meta (reify clojure.lang.IDeref (deref [_] (take!))) {:vis/cancel-call cancel!})))
 
 (defn- async-tool [peer tool f]
@@ -410,6 +413,7 @@
   [{:keys [active closing] :as peer} error stop-id]
   (let [call @active]
     (reset! closing {:stop-id stop-id})
+    (reset! (:interruption call) error)
     (swap! active assoc :interrupted {:error error :until (+ (now-ms) (long unwind-ms))})
     (drain! peer error)
     (.interrupt ^Thread (:thread call))))
@@ -606,7 +610,7 @@
       (try (let [text (if sealed? (transfer/utf8 (transfer/take-upload! upload source_ref transfer/source-limit)) source)
                  thread (daemon-thread "session-eval" #(evaluate! peer id text))]
              (reset! active {:id id :block block :output (output-buffer @frame-limit)
-                             :deadline (when ms (+ (now-ms) (long ms))) :thread thread :calls (atom {})})
+                             :deadline (when ms (+ (now-ms) (long ms))) :thread thread :calls (atom {}) :interruption (atom nil)})
              (.start thread))
            (catch Exception _
              (reject! peer id "invalid_source" "Give a valid sealed UTF-8 source transfer."))))))
