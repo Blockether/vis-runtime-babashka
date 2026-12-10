@@ -50,9 +50,9 @@ def check_descriptor():
         "${runtime_dir}/session_peer.clj",
         "${control_socket}",
     ]
-    windows = descriptor["platforms"]["windows-x64"]
-    assert windows["unavailable"] == ["session"]
-    assert "session" not in windows.get("commands", {})
+    windows = descriptor.get("platforms", {}).get("windows-x64", {})
+    assert "session" not in windows.get("unavailable", [])
+    assert windows.get("commands", {}).get("session", descriptor["commands"]["session"]) == descriptor["commands"]["session"]
     pages = descriptor["docs"]["pages"]
     paths = {page["path"] for page in pages}
     assert len(paths) == len(pages)

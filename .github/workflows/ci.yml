@@ -39,11 +39,11 @@ jobs:
           mkdir "$install"
           curl --retry 3 -fsSL "https://github.com/babashka/babashka/releases/download/v$version/babashka-$version-$suffix" -o "$install/release"
           if command -v sha256sum > /dev/null; then
-            sum="$(sha256sum "$install/release")"
+            sum="$(sha256sum < "$install/release")"
           else
-            sum="$(shasum -a 256 "$install/release")"
+            sum="$(shasum -a 256 < "$install/release")"
           fi
-          [[ "${sum%% *}" == "$digest" ]]
+          [[ "${sum%% *}" == "$digest" ]] || { echo "Bad Babashka checksum for $platform" >&2; exit 1; }
           if [[ "$platform" == windows-* ]]; then
             unzip -p "$install/release" bb.exe > "$install/bb.exe"
             chmod +x "$install/bb.exe"
