@@ -1,1 +1,1 @@
-(println (get (vis/result (vis/bash "sleep 5; printf parity-wait" {:background true}) 7000) "out"))
+(println (get @(vis/result @(vis/bash "sleep 5; printf parity-wait" {:background true}) 7000) "out"))

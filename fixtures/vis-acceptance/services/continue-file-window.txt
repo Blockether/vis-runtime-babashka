@@ -1,1 +1,1 @@
-(println (vis/next-page snapshot-page))
+(println @(vis/next-page snapshot-page))

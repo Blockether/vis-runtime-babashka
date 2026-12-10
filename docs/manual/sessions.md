@@ -26,6 +26,15 @@ vis-agent --runtime babashka tui
 
 Existing sessions keep the runtime they started with.
 
+## Call tools
+
+A bound tool starts a request and returns a handle. Use `@(vis/show path)` to read
+its reply. Use `(vis/gather (vis/show a) (vis/show b))` for independent requests.
+Gather returns replies in argument order. Deref a call before starting another
+that needs its result or effects. Deref, gather, or cancel each call before the
+block ends. `(vis/cancel handle)` drops the local reply; it does not undo work on
+the host.
+
 ## Use the standalone command for native builds
 
 To clean the Vis reachability metadata, install standalone Babashka so `bb` is on `PATH`.

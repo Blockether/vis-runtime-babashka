@@ -148,15 +148,15 @@
         (fn [host]
           (hello! host)
           (bind-tools! host 2 [echo-tool] [])
-          (eval! host 3 "[(fixture/reflect-value 7 {:note \"yes\"}) (:doc (meta #'fixture/reflect-value)) (vis/gather (constantly 42))]")
+          (eval! host 3 "[@(fixture/reflect-value 7 {:note \"yes\"}) (:doc (meta #'fixture/reflect-value)) (vis/gather (delay 42))]")
           (expect (= (host-call 1 3 {:value 7 :with_note "yes"}) (next-frame! host)))
           (host-reply! host {:id 1 :value {"ok" true}})
           (expect (= [{:ok true} "Return the value." [42]] (get-in (next-frame! host) [:value :value])))
-          (eval! host 4 "(fixture/reflect-value {:value 7 :with-note \"yes\"})")
+          (eval! host 4 "@(fixture/reflect-value {:value 7 :with-note \"yes\"})")
           (expect (= (host-call 2 4 {:value 7 :with_note "yes"}) (next-frame! host)))
           (host-reply! host {:id 2 :value false})
           (expect (= false (get-in (next-frame! host) [:value :value])))
-          (eval! host 5 "(fixture/reflect-value 1 {:value 2})")
+          (eval! host 5 "@(fixture/reflect-value 1 {:value 2})")
           (expect (= "invalid_arguments" (get-in (next-frame! host) [:value :error :code])))
           (stop! host 6))))
 
@@ -167,13 +167,13 @@
           (fn [host]
             (hello! host)
             (bind-tools! host 2 [tool] [])
-            (eval! host 3 "(fixture/search {:query [\"x\"] :paths [\"src\"]})")
+            (eval! host 3 "@(fixture/search {:query [\"x\"] :paths [\"src\"]})")
             (expect (= {:id 1 :op "host_call" :call "block-3" :service "fixture.search"
                         :payload {:query ["x"] :paths ["src"]}}
                        (next-frame! host)))
             (host-reply! host {:id 1 :value {"hits" 0}})
             (expect (= {:hits 0} (get-in (next-frame! host) [:value :value])))
-            (eval! host 4 "(fixture/search 1)")
+            (eval! host 4 "@(fixture/search 1)")
             (expect (= "invalid_arguments" (get-in (next-frame! host) [:value :error :code])))
             (stop! host 5)))))
 
@@ -206,18 +206,18 @@
           (hello! host)
           (bind-tools! host 2 [echo-tool] [])
           (let [error {:code "tool_failed" :message "The fixture failed." :data {:reason "fixture"}}]
-            (eval! host 3 (str "(try (fixture/reflect-value 1) (catch clojure.lang.ExceptionInfo e "
+            (eval! host 3 (str "(try @(fixture/reflect-value 1) (catch clojure.lang.ExceptionInfo e "
                                "[(:code (ex-data e)) (ex-message e) (get (:data (ex-data e)) \"reason\")]))"))
             (expect (= (host-call 1 3 {:value 1}) (next-frame! host)))
             (host-reply! host {:id 1 :error error})
             (expect (= ["tool_failed" "The fixture failed." "fixture"] (get-in (next-frame! host) [:value :value])))
-            (eval! host 4 "(fixture/reflect-value 2)")
+            (eval! host 4 "@(fixture/reflect-value 2)")
             (expect (= (host-call 2 4 {:value 2}) (next-frame! host)))
             (host-reply! host {:id 2 :error error})
             ;; The message names the line of the tool call that failed.
             (expect (= (assoc error :message (str "The fixture failed.\n\n"
-                                                  "1: (fixture/reflect-value 2)\n"
-                                                  "   ^^^^^^^^^^^^^^^^^^^^^^^^^"))
+                                                  "1: @(fixture/reflect-value 2)\n"
+                                                  "   ^^^^^^^^^^^^^^^^^^^^^^^^^^"))
                        (get-in (next-frame! host) [:value :error]))))
           (stop! host 5))))
 
@@ -231,12 +231,12 @@
           (bind-tools! host 4 [] [(:tool echo-tool)])
           (eval! host 5 "(some? (ns-resolve 'fixture 'reflect-value))")
           (expect (= false (get-in (next-frame! host) [:value :value])))
-          (eval! host 6 "(saved 7)")
+          (eval! host 6 "@(saved 7)")
           (expect (= "stale_binding" (get-in (next-frame! host) [:value :error :code])))
           (bind-tools! host 7 [echo-tool] [])
-          (eval! host 8 "(saved 7)")
+          (eval! host 8 "@(saved 7)")
           (expect (= "stale_binding" (get-in (next-frame! host) [:value :error :code])))
-          (eval! host 9 "(fixture/reflect-value 7)")
+          (eval! host 9 "@(fixture/reflect-value 7)")
           (expect (= (host-call 1 9 {:value 7}) (next-frame! host)))
           (host-reply! host {:id 1 :value "new"})
           (expect (= "new" (get-in (next-frame! host) [:value :value])))
@@ -250,7 +250,7 @@
           (request! host {:id 3 :op "bind_tools" :add [(assoc echo-tool :tool "vis/gather")]
                           :remove [(:tool echo-tool)]})
           (expect (= "invalid_binding" (get-in (next-frame! host) [:error :code])))
-          (eval! host 4 "(fixture/reflect-value 7)")
+          (eval! host 4 "@(fixture/reflect-value 7)")
           (expect (= (host-call 1 4 {:value 7}) (next-frame! host)))
           (host-reply! host {:id 1 :value true})
           (expect (true? (get-in (next-frame! host) [:value :value])))
@@ -273,11 +273,30 @@
           (stop! host 6)))))
 
 (defdescribe extension-host-calls
+  (it "routes concurrent extension service replies by ID"
+      (with-peer :extension
+        (fn [{:keys [dir] :as host}]
+          (spit (fs/file dir "fixture.clj")
+                "(ns fixture (:require [vis :as vis])) (vis/defasync probe [] (vis/state-dir))")
+          (request! host {:id 1 :op "hello" :role "extension" :protocol_version 1 :limits {}})
+          (expect (= 1 (:id (next-frame! host))))
+          (request! host {:id 2 :op "bind" :package_dir (str dir) :implementation "fixture.clj#fixture"
+                          :declaration {:tools [{:id "probe" :parameters []}]}})
+          (expect (= {:id 2 :value {:bound ["probe"]}} (next-frame! host)))
+          (doseq [[id call] [[3 "first"] [4 "second"]]]
+            (request! host {:id id :op "call" :call call :target "probe" :kind "tool" :arguments {}}))
+          (let [a (next-frame! host) b (next-frame! host)]
+            (expect (= #{"first" "second"} (set (map :call [a b]))))
+            (doseq [{:keys [id call]} [b a]] (host-reply! host {:id id :value call})))
+          (expect (= #{{:id 3 :value "first"} {:id 4 :value "second"}}
+                     (set [(next-frame! host) (next-frame! host)])))
+          (stop! host 5))))
+
   (it "distinguishes a null service value from a missing reply field"
       (with-peer :extension
         (fn [{:keys [dir] :as host}]
           (spit (fs/file dir "fixture.clj")
-                "(ns fixture (:require [vis :as vis])) (defn probe [] (vis/state-dir))")
+                "(ns fixture (:require [vis :as vis])) (vis/defasync probe [] (vis/state-dir))")
           (request! host {:id 1 :op "hello" :role "extension" :protocol_version 1 :limits {}})
           (expect (= {:id 1 :value {:protocol_version 1 :capabilities []}} (next-frame! host)))
           (request! host {:id 2 :op "bind" :package_dir (str dir) :implementation "fixture.clj#fixture"
@@ -293,17 +312,48 @@
             (expect (= result (next-frame! host))))
           (stop! host 5)))))
 
+(defdescribe async-tool-calls
+  (it "starts calls before deref and returns results in argument order"
+      (with-worker
+        (fn [host]
+          (hello! host)
+          (bind-tools! host 2 [echo-tool] [])
+          (eval! host 3 "(let [a (fixture/reflect-value 7) b (fixture/reflect-value 8)] (vis/gather a b))")
+          (expect (= (host-call 1 3 {:value 7}) (next-frame! host)))
+          (expect (= (host-call 2 3 {:value 8}) (next-frame! host)))
+          (host-reply! host {:id 2 :value false})
+          (host-reply! host {:id 1 :value nil})
+          (expect (= [nil false] (get-in (next-frame! host) [:value :value])))
+          (stop! host 4))))
+
+  (it "names the unawaited tool and its line, then ignores its late reply"
+      (with-worker
+        (fn [host]
+          (hello! host)
+          (bind-tools! host 2 [echo-tool] [])
+          (eval! host 3 "nil\n(fixture/reflect-value 7)\n:done")
+          (expect (= (host-call 1 3 {:value 7}) (next-frame! host)))
+          (let [error (get-in (next-frame! host) [:value :error])]
+            (expect (= "unawaited_call" (:code error)))
+            (expect (str/includes? (:message error) "2: (fixture/reflect-value 7)")))
+          (host-reply! host {:id 1 :value 70})
+          (eval! host 4 "@(fixture/reflect-value 8)")
+          (expect (= (host-call 2 4 {:value 8}) (next-frame! host)))
+          (host-reply! host {:id 2 :value 80})
+          (expect (= 80 (get-in (next-frame! host) [:value :value])))
+          (stop! host 5)))))
+
 (defdescribe session-host-calls
   (it "accepts a null host value and closes on an ID-only host reply"
       (with-worker
         (fn [{:keys [worker] :as host}]
           (hello! host)
           (bind-tools! host 2 [echo-tool] [])
-          (eval! host 3 "(nil? (fixture/reflect-value 7))")
+          (eval! host 3 "(nil? @(fixture/reflect-value 7))")
           (expect (= (host-call 1 3 {:value 7}) (next-frame! host)))
           (host-reply! host {:id 1 :value nil})
           (expect (= {:id 3 :value {:stdout "" :settled true :value true}} (next-frame! host)))
-          (eval! host 4 "(fixture/reflect-value 7)")
+          (eval! host 4 "@(fixture/reflect-value 7)")
           (expect (= (host-call 2 4 {:value 7}) (next-frame! host)))
           (request! host {:id 2})
           (expect (nil? (next-frame! host)))
@@ -316,7 +366,7 @@
         (fn [host]
           (hello! host)
           (bind-tools! host 2 [echo-tool] [])
-          (eval! host 3 "(vis/gather #(fixture/reflect-value 7) #(fixture/reflect-value 8))")
+          (eval! host 3 "(vis/gather (fixture/reflect-value 7) (fixture/reflect-value 8))")
           (let [first (next-frame! host)
                 second (next-frame! host)]
             (expect (= [1 2] (mapv :id [first second])))
@@ -331,10 +381,10 @@
         (fn [host]
           (hello! host)
           (bind-tools! host 2 [echo-tool] [])
-          (eval! host 3 (str "(let [done (promise) calls (mapv (fn [i] (future "
-                             "(try (fixture/reflect-value i) (catch clojure.lang.ExceptionInfo e "
-                             "(deliver done (:code (ex-data e))))))) (range 17))] "
-                             "(println @done) (run! deref calls) (fixture/reflect-value 42))"))
+          (eval! host 3 (str "(let [calls (mapv fixture/reflect-value (range 17))] "
+                             "(try @(peek calls) (catch clojure.lang.ExceptionInfo e "
+                             "(println (:code (ex-data e))))) "
+                             "(apply vis/gather (pop calls)) @(fixture/reflect-value 42))"))
           (let [frames (mapv (fn [_] (next-frame! host)) (range 16))]
             (expect (= (vec (range 1 17)) (mapv :id frames)))
             (expect (= (output 3 "pending_limit\n") (next-frame! host)))
@@ -349,9 +399,9 @@
         (fn [host]
           (hello! host {:frame_bytes 4096})
           (bind-tools! host 2 [echo-tool] [])
-          (eval! host 3 "(fixture/reflect-value (apply str (repeat 4096 \"a\")))")
+          (eval! host 3 "@(fixture/reflect-value (apply str (repeat 4096 \"a\")))")
           (expect (= "frame_limit" (get-in (next-frame! host) [:value :error :code])))
-          (eval! host 4 "(fixture/reflect-value 7)")
+          (eval! host 4 "@(fixture/reflect-value 7)")
           (expect (= (host-call 1 4 {:value 7}) (next-frame! host)))
           (host-reply! host {:id 1 :value 7})
           (expect (= 7 (get-in (next-frame! host) [:value :value])))
@@ -363,29 +413,27 @@
           (hello! host)
           (bind-tools! host 2 [echo-tool] [])
           (eval! host 3 (str "(def gate (promise)) (def delayed (future @gate "
-                             "(try (fixture/reflect-value 7) (catch clojure.lang.ExceptionInfo e "
+                             "(try @(fixture/reflect-value 7) (catch clojure.lang.ExceptionInfo e "
                              "(:code (ex-data e)))))) nil"))
           (expect (true? (get-in (next-frame! host) [:value :settled])))
           (eval! host 4 "(deliver gate true) @delayed")
           (expect (= "no_active_block" (get-in (next-frame! host) [:value :value])))
           (stop! host 5))))
 
-  (it "ignores a late reply after draining an unawaited call at block end"
+  (it "drops a cancelled reply without cancelling another tool call"
       (with-worker
         (fn [host]
           (hello! host)
           (bind-tools! host 2 [echo-tool] [])
-          (eval! host 3 (str "(def waiting (future (try (fixture/reflect-value 1) "
-                             "(catch clojure.lang.ExceptionInfo e (:code (ex-data e)))))) "
-                             "(fixture/reflect-value 2)"))
-          (let [calls (into {} (repeatedly 2 #(let [call (next-frame! host)]
-                                                [(get-in call [:payload :value]) (:id call)])))]
-            (host-reply! host {:id (calls 2) :value "done"})
-            (expect (= "done" (get-in (next-frame! host) [:value :value])))
-            (host-reply! host {:id (calls 1) :value "late"}))
-          (eval! host 4 "@waiting")
-          (expect (= "no_active_block" (get-in (next-frame! host) [:value :value])))
-          (stop! host 5))))
+          (eval! host 3 (str "(let [drop (fixture/reflect-value 1) keep (fixture/reflect-value 2)] "
+                             "(vis/cancel drop) "
+                             "[(try @drop (catch clojure.lang.ExceptionInfo e (:code (ex-data e)))) @keep])"))
+          (expect (= (host-call 1 3 {:value 1}) (next-frame! host)))
+          (expect (= (host-call 2 3 {:value 2}) (next-frame! host)))
+          (host-reply! host {:id 1 :value "late"})
+          (host-reply! host {:id 2 :value "done"})
+          (expect (= ["cancelled" "done"] (get-in (next-frame! host) [:value :value])))
+          (stop! host 4))))
 
   (it "drains typed faults when the host cancels or stops with a call pending"
       (doseq [[op code] [["cancel" "cancelled"] ["stop" "stopped"]]]
@@ -393,7 +441,7 @@
           (fn [host]
             (hello! host)
             (bind-tools! host 2 [echo-tool] [])
-            (eval! host 3 (str "(try (fixture/reflect-value 7) (catch clojure.lang.ExceptionInfo e "
+            (eval! host 3 (str "(try @(fixture/reflect-value 7) (catch clojure.lang.ExceptionInfo e "
                                "(println (:code (ex-data e)))))"))
             (expect (= (host-call 1 3 {:value 7}) (next-frame! host)))
             (request! host (cond-> {:id 4 :op op} (= "cancel" op) (assoc :call "block-3")))
@@ -411,7 +459,7 @@
         (fn [{:keys [^SocketChannel socket] :as host}]
           (hello! host)
           (bind-tools! host 2 [echo-tool] [])
-          (eval! host 3 (str "(try (fixture/reflect-value 7) (catch clojure.lang.ExceptionInfo e "
+          (eval! host 3 (str "(try @(fixture/reflect-value 7) (catch clojure.lang.ExceptionInfo e "
                              "(spit \"host-fault\" (:code (ex-data e)))))"))
           (expect (= (host-call 1 3 {:value 7}) (next-frame! host)))
           (.close socket)
@@ -870,10 +918,10 @@
         (fn [host]
           (hello! host)
           (bind-tools! host 2 file-tools [])
-          (eval! host 3 (str "(let [listing (vis/ls [\"src\" {:path \"docs\" :depth 2}] {:limit 1}) "
-                             "hits (vis/grep {:query \"two\" :path [\"src\"] :context-lines 0 :limit 1}) "
-                             "lines (vis/show \"src/rows.txt\" {:start 2 :limit 1}) "
-                             "preview (vis/edit \"src/rows.txt\" [[\"two\" \"changed\"]])] "
+          (eval! host 3 (str "(let [listing @(vis/ls [\"src\" {:path \"docs\" :depth 2}] {:limit 1}) "
+                             "hits @(vis/grep {:query \"two\" :path [\"src\"] :context-lines 0 :limit 1}) "
+                             "lines @(vis/show \"src/rows.txt\" {:start 2 :limit 1}) "
+                             "preview @(vis/edit \"src/rows.txt\" [[\"two\" \"changed\"]])] "
                              "[(str listing) (:next-offset listing) (:is-capped hits) (pr-str hits) "
                              "(str lines) (get lines \"footer\") preview])"))
           (check-service! host 1 3 "session.ls" {:paths ["src" {:path "docs" :depth 2}] :options {:limit 1}}
@@ -887,7 +935,7 @@
           (expect (= ["src/\n  rows.txt" [1 0] true "src/rows.txt  (2)\n2│ two"
                       "src/rows.txt  2-2 of 3\n2│ two" "More lines remain." "2│ changed"]
                      (get-in (next-frame! host) [:value :value])))
-          (eval! host 4 "(vis/ls \"src\" {:as-paths true})")
+          (eval! host 4 "@(vis/ls \"src\" {:as-paths true})")
           (check-service! host 5 4 "session.ls" {:paths "src" :options {:as_paths true}} ["src/rows.txt"])
           (expect (= ["src/rows.txt"] (get-in (next-frame! host) [:value :value])))
           (stop! host 5))))
@@ -897,7 +945,7 @@
         (fn [host]
           (hello! host)
           (bind-tools! host 2 file-tools [])
-          (eval! host 3 (str "(vis/show \"rows.txt\" 1208925819614629174706176N "
+          (eval! host 3 (str "@(vis/show \"rows.txt\" 1208925819614629174706176N "
                              "1208925819614629174706176N {:limit 1208925819614629174706176N})"))
           (check-service! host 1 3 "session.show"
                           {:path "rows.txt" :start 9007199254740991 :end 9007199254740991 :limit 9007199254740991}
@@ -910,14 +958,14 @@
         (fn [host]
           (hello! host)
           (bind-tools! host 2 file-tools [])
-          (eval! host 3 "(def first-page (vis/show \"rows.txt\" 1 nil {:limit 1})) nil")
+          (eval! host 3 "(def first-page @(vis/show \"rows.txt\" 1 nil {:limit 1})) nil")
           (check-service! host 1 3 "session.show" {:path "rows.txt" :start 1 :end nil :limit 1}
                           (page-reply "1│ one" 2 "first-token" {}))
           (expect (= {:id 3 :value {:stdout "" :settled true :value nil}} (next-frame! host)))
-          (eval! host 4 (str "(let [tail (vis/next-page first-page)] "
-                             "[(str tail) (vis/next-page tail) (:is-capped tail) "
-                             "(mapv str (vis/pages first-page)) (mapv str (vis/pages first-page 2)) "
-                             "(vis/pages first-page 0) (vis/all first-page) (vis/all first-page nil)])"))
+          (eval! host 4 (str "(let [tail @(vis/next-page first-page)] "
+                             "[(str tail) @(vis/next-page tail) (:is-capped tail) "
+                             "(mapv str @(vis/pages first-page)) (mapv str @(vis/pages first-page 2)) "
+                             "@(vis/pages first-page 0) @(vis/all first-page) @(vis/all first-page nil)])"))
           (let [tail (page-reply "2│ two" nil "tail-token" {})]
             (doseq [[id door args reply]
                     [[2 "page_next" {} tail]
@@ -931,7 +979,7 @@
                      (get-in (next-frame! host) [:value :value])))
           (let [page (some #(when (= "session.page" (:tool %)) %) file-tools)]
             (bind-tools! host 5 [page] ["session.page"]))
-          (eval! host 6 "(vis/next-page first-page)")
+          (eval! host 6 "@(vis/next-page first-page)")
           (expect (= "stale_binding" (get-in (next-frame! host) [:value :error :code])))
           (stop! host 7))))
 
@@ -943,20 +991,20 @@
           (request! host {:id 3 :op "bind_data" :slots {"session_context" {:session {:id "fixture"}
                                                                            :filesystem_roots [{:name "refs" :path "/refs" :mode "read-only"}]}}})
           (expect (= {:id 3 :value nil} (next-frame! host)))
-          (eval! host 4 (str "(try (vis/edit (str (:refs vis/roots) \"/closed.txt\") \"old\" \"new\") "
+          (eval! host 4 (str "(try @(vis/edit (str (:refs vis/roots) \"/closed.txt\") \"old\" \"new\") "
                              "(catch clojure.lang.ExceptionInfo e [(get vis/session \"id\") (:code (ex-data e)) "
                              "(:file/error-type (ex-data e)) (ex-message e)]))"))
           (check-service! host 1 4 "session.edit" {:path "/refs/closed.txt" :old "old" :new "new"}
                           {:__vis_file_error__ {:kind "PermissionError" :message "The path is not open for writes."}})
           (expect (= ["fixture" "PermissionError" "PermissionError" "The path is not open for writes."]
                      (get-in (next-frame! host) [:value :value])))
-          (eval! host 5 "(vis/show \"missing.txt\")")
+          (eval! host 5 "@(vis/show \"missing.txt\")")
           (check-service! host 2 5 "session.show" {:path "missing.txt"}
                           {:__vis_file_error__ {:kind "FileNotFoundError" :message "The file is missing."}})
           (expect (= {:code "FileNotFoundError"
-                      :message "The file is missing.\n\n1: (vis/show \"missing.txt\")\n   ^^^^^^^^^^^^^^^^^^^^^^^^"}
+                      :message "The file is missing.\n\n1: @(vis/show \"missing.txt\")\n   ^^^^^^^^^^^^^^^^^^^^^^^^^"}
                      (get-in (next-frame! host) [:value :error])))
-          (eval! host 6 "(try (vis/show \"missing.txt\") (catch Exception e (:file/error-type (ex-data e))))")
+          (eval! host 6 "(try @(vis/show \"missing.txt\") (catch Exception e (:file/error-type (ex-data e))))")
           (expect (= "session.show" (:service (next-frame! host))))
           (host-reply! host {:id 3 :error {:code "FileNotFoundError" :message "The file is missing."}})
           (expect (= "FileNotFoundError" (get-in (next-frame! host) [:value :value])))
@@ -968,7 +1016,7 @@
         (fn [host]
           (hello! host)
           (bind-tools! host 2 file-tools [])
-          (eval! host 3 "(vis/apropos \"^vis.ui.board/issue$\")")
+          (eval! host 3 "@(vis/apropos \"^vis.ui.board/issue$\")")
           (let [frame (next-frame! host)
                 facts (get-in frame [:payload :facts])]
             (expect (some #{"vis.ui.board/issue"} (:names facts)))
@@ -984,11 +1032,11 @@
           (hello! host)
           (bind-tools! host 2 (conj file-tools echo-tool) [])
           (eval! host 3 (str "(def saved-doc vis/doc) "
-                             "(let [rows (vis/apropos #\"reflect\")] "
+                             "(let [rows @(vis/apropos #\"reflect\")] "
                              "[(boolean (some #{'fixture/reflect-value} (vis/tools))) "
                              "(symbol? (first (vis/tools))) "
                              "(get (vis/contract #'fixture/reflect-value) \"parameters\") "
-                             "(vis/doc 'fixture/reflect-value) (:name (first rows)) "
+                             "@(vis/doc 'fixture/reflect-value) (:name (first rows)) "
                              "(:vis/display (meta rows)) (:vis/display (meta (first rows)))])"))
           (let [frame (next-frame! host)
                 facts (get-in frame [:payload :facts])
@@ -1006,20 +1054,20 @@
                        (get-in (next-frame! host) [:value :value]))))
           (let [refreshed (assoc echo-tool :summary "Updated help.")]
             (bind-tools! host 4 [refreshed] [(:tool echo-tool)]))
-          (eval! host 5 "(vis/doc \"fixture.reflect_value\")")
+          (eval! host 5 "@(vis/doc \"fixture.reflect_value\")")
           (let [frame (next-frame! host)]
             (expect (= "fixture/reflect-value" (get-in frame [:payload :target])))
             (expect (= "Updated help." (get-in frame [:payload :facts :docs :fixture/reflect-value])))
             (host-reply! host {:id 3 :value "Updated help."}))
           (expect (= "Updated help." (get-in (next-frame! host) [:value :value])))
           (bind-tools! host 6 [] [(:tool echo-tool) "session.doc"])
-          (eval! host 7 "[(some #{'fixture/reflect-value} (vis/tools)) (vis/contract 'fixture/reflect-value) (ns-resolve 'vis 'doc) (vis/apropos)]")
+          (eval! host 7 "[(some #{'fixture/reflect-value} (vis/tools)) (vis/contract 'fixture/reflect-value) (ns-resolve 'vis 'doc) @(vis/apropos)]")
           (let [frame (next-frame! host)]
             (expect (= "" (get-in frame [:payload :pattern])))
             (expect (not-any? #{"fixture/reflect-value" "vis/doc"} (get-in frame [:payload :facts :names])))
             (host-reply! host {:id 4 :value {:value [] :row_displays [] :__vis_display__ "apropos: no matches"}}))
           (expect (= [nil nil nil []] (get-in (next-frame! host) [:value :value])))
-          (eval! host 8 "(saved-doc)")
+          (eval! host 8 "@(saved-doc)")
           (expect (= "stale_binding" (get-in (next-frame! host) [:value :error :code])))
           (stop! host 9))))
 
@@ -1078,12 +1126,31 @@
   {:done [0] :pending [] :finished [{:snapshot snapshot :display (str "shell: " (:status snapshot))}]})
 
 (defdescribe session-tasks
+  (it "runs both stages of gathered foreground shells concurrently"
+      (with-worker
+        (fn [host]
+          (hello! host)
+          (bind-tools! host 2 shell-tools [])
+          (eval! host 3 "(vis/gather (vis/bash \"first\") (vis/bash \"second\"))")
+          (let [a (next-frame! host) b (next-frame! host)]
+            (expect (= ["first" "second"] (mapv #(get-in % [:payload :options :command]) [a b])))
+            (doseq [{:keys [id payload]} [a b]]
+              (host-reply! host {:id id :value (shell-ref (get-in payload [:options :command]))})))
+          (let [a (next-frame! host) b (next-frame! host)]
+            (expect (= ["session.shell_wait" "session.shell_wait"] (mapv :service [a b])))
+            (expect (= #{[(shell-ref "first")] [(shell-ref "second")]}
+                       (set (map #(get-in % [:payload :handles]) [a b]))))
+            (doseq [{:keys [id payload]} [b a]]
+              (host-reply! host {:id id :value (shell-outcome {:status "exited" :out (subs (get-in payload [:handles 0 :id]) 5)})})))
+          (expect (= ["first" "second"] (mapv :out (get-in (next-frame! host) [:value :value]))))
+          (stop! host 4))))
+
   (it "returns the finished result from a foreground shell"
       (with-worker
         (fn [host]
           (hello! host)
           (bind-tools! host 2 shell-tools [])
-          (eval! host 3 "(vis/bash \"printf hello\")")
+          (eval! host 3 "@(vis/bash \"printf hello\")")
           (shell-start! host 1 3 "sh" {:command "printf hello"})
           (let [final {:id "sh" :status "exited" :exit 0 :out "hello"}]
             (shell-wait! host 2 3 ["sh"] 30.0 (shell-outcome final))
@@ -1095,7 +1162,7 @@
         (fn [host]
           (hello! host)
           (bind-tools! host 2 shell-tools [])
-          (eval! host 3 "(def sh (vis/bash \"sleep 60\" {:wait 0.001})) sh")
+          (eval! host 3 "(def sh @(vis/bash \"sleep 60\" {:wait 0.001})) sh")
           (shell-start! host 1 3 "sh" {:command "sleep 60"}
                         {:id "sh" :log_path "/tmp/shell.log" :next_offset 12 :note "Host note."})
           (shell-wait! host 2 3 ["sh"] 0.001 {:done [] :pending [0] :finished []})
@@ -1103,7 +1170,7 @@
             (expect (= "task-sh" (:id handle)))
             (expect (= ["sh" "running" "/tmp/shell.log" 12 "Host note. Moved to the background. See session[\"shells\"]."]
                        ((juxt :id :status :log_path :next_offset :note) (:snapshot handle)))))
-          (eval! host 4 "(vis/result sh 5)")
+          (eval! host 4 "@(vis/result sh 5)")
           (let [final {:id "sh" :status "exited" :exit 0}]
             (shell-wait! host 3 4 ["sh"] 0.005 (shell-outcome final))
             (expect (= final (get-in (next-frame! host) [:value :value]))))
@@ -1114,13 +1181,13 @@
         (fn [host]
           (hello! host)
           (bind-tools! host 2 (into shell-tools (filter #(= "session.page" (:tool %)) file-tools)) [])
-          (eval! host 3 (str "(def a (vis/bash \"printf hello\" {:background true :id \"alpha\" :is-tty true :stdin (.getBytes \"hi\")})) "
-                             "(def b (vis/bash {:op \"attach\" :id \"beta\"})) "
-                             "(let [s (vis/snapshot a) send (vis/send a {:text \"yes\" :is-enter true}) "
-                             "page (vis/logs a {:offset 0 :lines 1}) tail (vis/next-page page) "
-                             "win (vis/logs a {:max-pages 2}) "
-                             "first (vis/wait-first [a b] 250) waited (vis/wait a 0) value (vis/result a) "
-                             "cancel (vis/cancel b) status (vis/wait b 10)] "
+          (eval! host 3 (str "(def a @(vis/bash \"printf hello\" {:background true :id \"alpha\" :is-tty true :stdin (.getBytes \"hi\")})) "
+                             "(def b @(vis/bash {:op \"attach\" :id \"beta\"})) "
+                             "(let [s @(vis/snapshot a) send @(vis/send a {:text \"yes\" :is-enter true}) "
+                             "page @(vis/logs a {:offset 0 :lines 1}) tail @(vis/next-page page) "
+                             "win @(vis/logs a {:max-pages 2}) "
+                             "first @(vis/wait-first [a b] 250) waited @(vis/wait a 0) value @(vis/result a) "
+                             "cancel @(vis/cancel b) status @(vis/wait b 10)] "
                              "[(:vis/task (meta a)) (get-in a [\"__vis_shell_task__\" \"kind\"]) (get-in a [\"__vis_shell_task__\" \"name\"]) "
                              "(get s \"status\") (:vis/display (meta s)) send (str page) (:next-offset page) "
                              "(get page \"out\") (str tail) win (= [a] (:done first)) (= [b] (:pending first)) "
@@ -1152,18 +1219,18 @@
         (fn [host]
           (hello! host)
           (bind-tools! host 2 shell-tools [])
-          (eval! host 3 "(def sh (vis/bash \"sleep 1\" {:background true})) nil")
+          (eval! host 3 "(def sh @(vis/bash \"sleep 1\" {:background true})) nil")
           (shell-start! host 1 3 "sh" {:command "sleep 1"})
           (expect (true? (get-in (next-frame! host) [:value :settled])))
-          (eval! host 4 "(vis/wait sh 0)")
+          (eval! host 4 "@(vis/wait sh 0)")
           (shell-wait! host 2 4 ["sh"] 0.0 {:done [] :pending [0] :finished []})
           (expect (= {:state "running"} (get-in (next-frame! host) [:value :value])))
-          (eval! host 5 "(vis/result sh 5)")
+          (eval! host 5 "@(vis/result sh 5)")
           (shell-wait! host 3 5 ["sh"] 0.005 (shell-outcome {:status "failed" :note "The log file failed."}))
-          (expect (= {:code "task_failed" :message "The log file failed.\n\n1: (vis/result sh 5)\n   ^^^^^^^^^^^^^^^^^"}
+          (expect (= {:code "task_failed" :message "The log file failed.\n\n1: @(vis/result sh 5)\n   ^^^^^^^^^^^^^^^^^^"}
                      (get-in (next-frame! host) [:value :error])))
           (bind-tools! host 6 shell-tools (mapv :tool shell-tools))
-          (eval! host 7 "(vis/snapshot sh)")
+          (eval! host 7 "@(vis/snapshot sh)")
           (expect (= "stale_binding" (get-in (next-frame! host) [:value :error :code])))
           (stop! host 8))))
 
@@ -1172,7 +1239,7 @@
         (fn [host]
           (hello! host)
           (bind-tools! host 2 shell-tools [])
-          (eval! host 3 "(vis/bash \"sleep 1\" {:wait 1})")
+          (eval! host 3 "@(vis/bash \"sleep 1\" {:wait 1})")
           (shell-start! host 1 3 "sh" {:command "sleep 1"})
           (expect (= (service-call 2 3 "session.shell_wait" {:handles [(shell-ref "sh")] :timeout 1.0})
                      (next-frame! host)))
@@ -1190,7 +1257,7 @@
           (hello! host)
           (bind-tools! host 2 (service-rows [["app_operation" ["view_id" "operation"] ["options"] "Use a live app."]
                                              ["task_wait" ["handles" "mode"] ["timeout_ms"] "Wait for a Task."]]) [])
-          (eval! host 3 "(vis/result (vis.ui/changed \"app\"))" {:timeout_ms 500})
+          (eval! host 3 "@(vis/result @(vis.ui/changed \"app\"))" {:timeout_ms 500})
           (check-service! host 1 3 "session.app_operation"
                           {:view_id "app" :operation "watch" :options {:after 0 :after_seq 0}} {:id "task" :token "token"})
           (expect (= "session.task_wait" (:service (next-frame! host))))
@@ -1208,7 +1275,7 @@
         (fn [host]
           (hello! host)
           (bind-tools! host 2 shell-tools [])
-          (eval! host 3 "(vis/bash \"sleep 1\" {:wait 60})" {:timeout_ms 350})
+          (eval! host 3 "@(vis/bash \"sleep 1\" {:wait 60})" {:timeout_ms 350})
           (shell-start! host 1 3 "sh" {:command "sleep 1"})
           (expect (= (service-call 2 3 "session.shell_wait" {:handles [(shell-ref "sh")] :timeout 30.0})
                      (next-frame! host)))
@@ -1224,7 +1291,7 @@
         (fn [host]
           (hello! host)
           (bind-tools! host 2 artifact-tools [])
-          (eval! host 3 (str "(mapv (fn [id] (let [row (vis/attachment id)] "
+          (eval! host 3 (str "(mapv (fn [id] (let [row @(vis/attachment id)] "
                              "[(get row \"media_type\") (get row \"is_pending\")])) [\"a\" \"b\"])"))
           (check-service! host 1 3 "session.get_attachment" {:target "a"}
                           {:media-type "image/png" :is-pending false})
@@ -1238,7 +1305,7 @@
         (fn [host]
           (hello! host)
           (bind-tools! host 2 artifact-tools [])
-          (eval! host 3 "(get (vis/attach \"rows.csv\" {:audience \" Model \"}) \"id\")")
+          (eval! host 3 "(get @(vis/attach \"rows.csv\" {:audience \" Model \"}) \"id\")")
           (check-service! host 1 3 "session.attach" {:source "rows.csv" :options {:audience " Model "}}
                           {:__vis_print__ "Hidden table" :value {:id "a1" :audience "user"}})
           (let [[events result] (eval-result! host)]
@@ -1252,9 +1319,9 @@
           (hello! host)
           (bind-tools! host 2 artifact-tools [])
           (let [row {:id "a1" :filename "sample.png" :media_type "image/png" :size 3 :version 1}]
-            (eval! host 3 (str "(let [a (vis/attach (byte-array [1 2 3]) {:filename \"sample.png\" :media-type \"image/png\"}) "
-                               "listed (vis/attachments \"sample.png\") known (vis/attachment a {:version 1}) "
-                               "data (vis/read-attachment \"a1\" 1) shown (vis/show-attachment a)] "
+            (eval! host 3 (str "(let [a @(vis/attach (byte-array [1 2 3]) {:filename \"sample.png\" :media-type \"image/png\"}) "
+                               "listed @(vis/attachments \"sample.png\") known @(vis/attachment a {:version 1}) "
+                               "data @(vis/read-attachment \"a1\" 1) shown @(vis/show-attachment a)] "
                                "[(get a \"id\") (= [a] listed) (= a known) (vec data) (get shown \"size\")])"))
             (check-service! host 1 3 "session.attach" {:source {:base64 "AQID"} :options {:filename "sample.png" :media_type "image/png"}}
                             {:__vis_print__ nil :value row})
@@ -1264,7 +1331,7 @@
             (check-service! host 5 3 "session.show_attachment" {:target {:id "a1" :filename "sample.png"}}
                             ["a1" "sample.png" "image/png" 3])
             (expect (= ["a1" true true [1 2 3] 3] (get-in (next-frame! host) [:value :value])))
-            (eval! host 4 "(try (vis/read-attachment \"a1\" \"bad\") (catch clojure.lang.ExceptionInfo e (:file/error-type (ex-data e))))")
+            (eval! host 4 "(try @(vis/read-attachment \"a1\" \"bad\") (catch clojure.lang.ExceptionInfo e (:file/error-type (ex-data e))))")
             (check-service! host 6 4 "session.read_attachment" {:target "a1" :version "bad"}
                             {:__vis_file_error__ {:kind "ValueError" :message "The version must be an integer."}})
             (expect (= "ValueError" (get-in (next-frame! host) [:value :value]))))
@@ -1278,9 +1345,9 @@
           (let [node {:id "p" :type "paragraph" :text "Text"}
                 view {:title "Fixture" :placement "attachment" :nodes [node]}
                 row {:view_id "app1" :view {:seq 0}}]
-            (eval! host 3 (str "(let [p (vis.ui/paragraph \"p\" \"Text\") app (vis/attach (vis.ui/app \"Fixture\" p)) "
-                               "state (vis.ui/state app) same (vis/attach app) "
-                               "media (try (vis.ui.picture/type [1 2]) (catch clojure.lang.ExceptionInfo e (:code (ex-data e))))] "
+            (eval! host 3 (str "(let [p (vis.ui/paragraph \"p\" \"Text\") app @(vis/attach (vis.ui/app \"Fixture\" p)) "
+                               "state @(vis.ui/state app) same @(vis/attach app) "
+                               "media (try @(vis.ui.picture/type [1 2]) (catch clojure.lang.ExceptionInfo e (:code (ex-data e))))] "
                                "[p (= app state same) media])"))
             (check-service! host 1 3 "session.attach" {:source {:app {:op "open" :view view}}} {:__vis_print__ nil :value row})
             (doseq [id [2 3]]
@@ -1295,11 +1362,11 @@
       (with-worker
         (fn [host]
           (hello! host)
-          (let [waiting-for-media '[(vis.ui/picture "https://example.org/a.png")
-                                    (vis.ui/image "img" "/a.png" "Picture")
-                                    (vis.ui/media "clip" "/a.mp3" "Sound")
-                                    (vis.ui.canvas/picture "/a.png" "Picture")
-                                    (vis.ui.picture/type [1 2])]
+          (let [waiting-for-media '[@(vis.ui/picture "https://example.org/a.png")
+                                    @(vis.ui/image "img" "/a.png" "Picture")
+                                    @(vis.ui/media "clip" "/a.mp3" "Sound")
+                                    @(vis.ui.canvas/picture "/a.png" "Picture")
+                                    @(vis.ui.picture/type [1 2])]
                 script (str "[" (str/join " " (map (fn [call]
                                                      (str "(try " (pr-str call) " (catch clojure.lang.ExceptionInfo e (:code (ex-data e))))"))
                                                    waiting-for-media)) "]")]
@@ -1328,36 +1395,36 @@
         (expect (= legacy current)))))
 
 (def ^:private coordination-calls
-  [["read-session" [] ["target" "view" "search"] '(vis/read_session "parent" {:view "blocks" :search "one fact"})
+  [["read-session" [] ["target" "view" "search"] '@(vis/read_session "parent" {:view "blocks" :search "one fact"})
     {:target "parent" :view "blocks" :search "one fact"} {:view "blocks" :matches []}]
-   ["get-session" [] ["target"] '(vis/get_session) {} nil]
-   ["list-sessions" [] ["search" "cursor" "limit"] '(vis/list_sessions "open" {:cursor "last" :limit 2})
+   ["get-session" [] ["target"] '@(vis/get_session) {} nil]
+   ["list-sessions" [] ["search" "cursor" "limit"] '@(vis/list_sessions "open" {:cursor "last" :limit 2})
     {:search "open" :cursor "last" :limit 2} [{:id "next"}]]
-   ["main-agent-instructions" [] [] '(vis/main_agent_instructions) {} {:is_found false}]
-   ["update_goal" ["status"] [] '(vis/update_goal :paused) {:status "paused"} {:goal_status "paused"}]
-   ["session.fold_session" ["key"] ["gist"] '(vis/fold_session ["t1" "t2/i3"] "Keep this.")
+   ["main-agent-instructions" [] [] '@(vis/main_agent_instructions) {} {:is_found false}]
+   ["update_goal" ["status"] [] '@(vis/update_goal :paused) {:status "paused"} {:goal_status "paused"}]
+   ["session.fold_session" ["key"] ["gist"] '@(vis/fold_session ["t1" "t2/i3"] "Keep this.")
     {:key ["t1" "t2/i3"] :gist "Keep this."} "Folded."]
-   ["council.members" [] ["group_id"] '(council/members) {} [{:session_id "child"}]]
-   ["council.threads" [] ["group_id" "after" "limit"] '(council/threads {:after 5 :limit 1})
+   ["council.members" [] ["group_id"] '@(council/members) {} [{:session_id "child"}]]
+   ["council.threads" [] ["group_id" "after" "limit"] '@(council/threads {:after 5 :limit 1})
     {:after 5 :limit 1} {:entries [] :after 5 :has_more false}]
-   ["council.publish" ["content"] ["thread_id" "reply_to"] '(council/publish "Checked." {:thread-id 1 :reply_to 3})
+   ["council.publish" ["content"] ["thread_id" "reply_to"] '@(council/publish "Checked." {:thread-id 1 :reply_to 3})
     {:content "Checked." :thread_id 1 :reply_to 3} {:entry_id 4}]
-   ["council.read" [] ["after"] '(council/read {:after 4}) {:after 4} {:entries []}]
-   ["council.get" ["entry_id"] ["group_id"] '(council/get 4 {:group-id "group"})
+   ["council.read" [] ["after"] '@(council/read {:after 4}) {:after 4} {:entries []}]
+   ["council.get" ["entry_id"] ["group_id"] '@(council/get 4 {:group-id "group"})
     {:entry_id 4 :group_id "group"} {:entry_id 4}]
-   ["council.extend" ["session_id" "iterations"] [] '(council/extend "child" 3)
+   ["council.extend" ["session_id" "iterations"] [] '@(council/extend "child" 3)
     {:session_id "child" :iterations 3} [{:iteration_budget 10}]]
-   ["council.grant" ["session_id" "files"] [] '(council/grant "child" {:write ["src"]})
+   ["council.grant" ["session_id" "files"] [] '@(council/grant "child" {:write ["src"]})
     {:session_id "child" :files {:write ["src"]}} [{:files {:write ["src"]}}]]
-   ["council.deny" ["session_id" "reason"] [] '(council/deny "child" "Done.")
+   ["council.deny" ["session_id" "reason"] [] '@(council/deny "child" "Done.")
     {:session_id "child" :reason "Done."} [{:status "running"}]]
-   ["council.ask" ["question"] ["reply_timeout_s"] '(council/ask "Ready?" {:reply-timeout-s 2})
+   ["council.ask" ["question"] ["reply_timeout_s"] '@(council/ask "Ready?" {:reply-timeout-s 2})
     {:question "Ready?" :reply_timeout_s 2} "Yes."]
-   ["council.ask_budget" ["iterations" "reason"] ["reply_timeout_s"] '(council/ask_budget 2 "Test.")
+   ["council.ask_budget" ["iterations" "reason"] ["reply_timeout_s"] '@(council/ask_budget 2 "Test.")
     {:iterations 2 :reason "Test."} {:granted true}]
-   ["council.ask_files" ["files" "reason"] [] '(council/ask_files {:read ["test"]} "Check.")
+   ["council.ask_files" ["files" "reason"] [] '@(council/ask_files {:read ["test"]} "Check.")
     {:files {:read ["test"]} :reason "Check."} {:granted true}]
-   ["council.result" ["text"] ["outcome"] '(council/result "Checked." {:outcome "pass"})
+   ["council.result" ["text"] ["outcome"] '@(council/result "Checked." {:outcome "pass"})
     {:text "Checked." :outcome "pass"} {:text "Checked." :outcome "pass"}]])
 
 (defn- coordination-rows [calls]
@@ -1393,7 +1460,7 @@
           (doseq [[i [id _ _ _ payload value]] (map-indexed vector coordination-calls)]
             (check-service! host (inc i) 3 id payload value))
           (expect (= (mapv peek coordination-calls) (get-in (next-frame! host) [:value :value])))
-          (eval! host 4 "(try (vis/read_session \"unrelated\") (catch clojure.lang.ExceptionInfo e (:code (ex-data e))))")
+          (eval! host 4 "(try @(vis/read_session \"unrelated\") (catch clojure.lang.ExceptionInfo e (:code (ex-data e))))")
           (let [id (inc (count coordination-calls))]
             (expect (= (service-call id 4 "read-session" {:target "unrelated"}) (next-frame! host)))
             (host-reply! host {:id id :error {:code "tool_disabled" :message "Read your parent only."}}))
@@ -1404,9 +1471,9 @@
       (with-worker
         (fn [host]
           (hello! host)
-          (let [calls '[(council/run ["Check."]) (council/changed {:after 1})
-                        (vis.ui/events "app") (vis.ui/changed "app")
-                        (vis.ui/patch "app" {}) (vis.ui/close "app")]
+          (let [calls '[@(council/run ["Check."]) @(council/changed {:after 1})
+                        @(vis.ui/events "app") @(vis.ui/changed "app")
+                        @(vis.ui/patch "app" {}) @(vis.ui/close "app")]
                 checked (mapv (fn [call]
                                 `(try ~call (catch ~'clojure.lang.ExceptionInfo e# (:code (ex-data e#))))) calls)]
             (expect (= (vec (repeat (count calls) "unavailable"))
@@ -1414,8 +1481,8 @@
           (stop! host 3)))))
 
 (def ^:private task-calls
-  [["council.run" ["tasks"] [] '(council/run ["Check."]) {:tasks ["Check."]} [{:id "a1"}]]
-   ["council.changed" [] ["after"] '(council/changed {:after 1}) {:after 1} {:entries []}]])
+  [["council.run" ["tasks"] [] '@(council/run ["Check."]) {:tasks ["Check."]} [{:id "a1"}]]
+   ["council.changed" [] ["after"] '@(council/changed {:after 1}) {:after 1} {:entries []}]])
 
 (defdescribe session-council-tasks
   (it "binds the Council Task services of the host and gives the fault back after their removal"
@@ -1429,8 +1496,8 @@
           (expect (= (mapv peek task-calls) (get-in (next-frame! host) [:value :value])))
           (bind-tools! host 4 [] (mapv first task-calls))
           (expect (= ["unavailable" "unavailable"]
-                     (guest-block! host 5 (str "[(try (council/run [\"Check.\"]) (catch clojure.lang.ExceptionInfo e (:code (ex-data e))))"
-                                               " (try (council/changed {:after 1}) (catch clojure.lang.ExceptionInfo e (:code (ex-data e))))]"))))
+                     (guest-block! host 5 (str "[(try @(council/run [\"Check.\"]) (catch clojure.lang.ExceptionInfo e (:code (ex-data e))))"
+                                               " (try @(council/changed {:after 1}) (catch clojure.lang.ExceptionInfo e (:code (ex-data e))))]"))))
           (bind-tools! host 6 (coordination-rows task-calls) [])
           (stop! host 7)))))
 
@@ -1443,11 +1510,11 @@
                        (coordination-rows (concat task-calls
                                                  [["session.task_operation" ["handle" "operation"] []]
                                                   ["session.task_wait" ["handles" "mode"] ["timeout_ms"]]])) [])
-          (eval! host 3 (str "(let [[child] (council/run [\"Check.\"]) "
-                             "watch (council/changed) "
-                             "done (:done (vis/wait-first [child watch] 500)) "
-                             "[_] (council/run [{:child child :task \"Again.\"}])] "
-                             "[(get (first done) \"id\") (vis/cancel child) "
+          (eval! host 3 (str "(let [[child] @(council/run [\"Check.\"]) "
+                             "watch @(council/changed) "
+                             "done (:done @(vis/wait-first [child watch] 500)) "
+                             "[_] @(council/run [{:child child :task \"Again.\"}])] "
+                             "[(get (first done) \"id\") @(vis/cancel child) "
                              "(contains? child \"restore_key\")])"))
           (let [child {:id "t1" :token "child-ticket"}]
             (check-service! host 1 3 "council.run" {:tasks ["Check."]}
@@ -1480,15 +1547,15 @@
                                                 :catalog {:tool {:attributes {"echo_dash" "echo-dash"
                                                                               "echo_clash" "echo_clash"}}}}})
           (eval! host 4 (str "(def saved-echo fixture_server/echo_dash) "
-                             "(def reply (saved-echo {:message \"one\"})) "
-                             "(let [catalog (vis/mcp! 'fixture-server) "
+                             "(def reply @(saved-echo {:message \"one\"})) "
+                             "(let [catalog @(vis/mcp! 'fixture-server) "
                              "schema (vis/contract 'fixture_server/echo_dash) "
-                             "second (vis/mcp-call 'fixture_server \"echo-clash\" {\"hy-phen\" 1} {:message \"two\"}) "
-                             "page (vis/mcp-prompts 'fixture_server {:cursor \"next\"}) "
-                             "prompt (vis/mcp-prompt 'fixture-server \"greet\" {:message \"hi\"})] "
-                             "[catalog (get schema \"type\") (vis/result reply) (vis/result second) "
-                             "(vis/result page) (vis/result prompt) (vis/cancel reply) "
-                             "(count (:done (vis/wait-first [reply second] 0))) "
+                             "second @(vis/mcp-call 'fixture_server \"echo-clash\" {\"hy-phen\" 1} {:message \"two\"}) "
+                             "page @(vis/mcp-prompts 'fixture_server {:cursor \"next\"}) "
+                             "prompt @(vis/mcp-prompt 'fixture-server \"greet\" {:message \"hi\"})] "
+                             "[catalog (get schema \"type\") @(vis/result reply) @(vis/result second) "
+                             "@(vis/result page) @(vis/result prompt) @(vis/cancel reply) "
+                             "(count (:done @(vis/wait-first [reply second] 0))) "
                              "(some #{'fixture_server/echo_clash} (vis/tools))])"))
           (check-service! host 1 4 "session.mcp_call"
                           {:server "fixture-server" :tool "echo-dash" :exact true :arguments {:message "one"}} {:content ["one"]})
@@ -1508,8 +1575,8 @@
           (mcp-slots! host 6 {})
           (expect (= [nil "stale_binding" "unavailable"]
                      (guest-block! host 7 (str "[(resolve 'fixture_server/echo_dash) "
-                                               "(try (saved-echo) (catch clojure.lang.ExceptionInfo e (:code (ex-data e)))) "
-                                               "(try (vis/mcp-call 'fixture_server \"echo-dash\") "
+                                               "(try @(saved-echo) (catch clojure.lang.ExceptionInfo e (:code (ex-data e)))) "
+                                               "(try @(vis/mcp-call 'fixture_server \"echo-dash\") "
                                                "(catch clojure.lang.ExceptionInfo e (:code (ex-data e))))]"))))
           (stop! host 8)))))
 

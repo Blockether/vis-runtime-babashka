@@ -1,1 +1,1 @@
-(println (vis/show "parity-rows.txt")) (println (vis/edit "parity-rows.txt" "before" "after"))
+(println @(vis/show "parity-rows.txt")) (println @(vis/edit "parity-rows.txt" "before" "after"))

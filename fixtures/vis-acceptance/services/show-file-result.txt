@@ -1,1 +1,1 @@
-(let [text (str r) off (:next-offset r)] {"text" text "next_offset" off "footer" (when off (subs (vis/all r 1) (inc (count text)))){{form-1}}})
+(let [text (str r) off (:next-offset r)] {"text" text "next_offset" off "footer" (when off (subs @(vis/all r 1) (inc (count text)))){{form-1}}})

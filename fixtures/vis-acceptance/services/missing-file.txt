@@ -1,1 +1,1 @@
-(try (vis/edit {{form-1}} "missing" "new") (catch Exception e (println (ex-message e))))
+(try @(vis/edit {{form-1}} "missing" "new") (catch Exception e (println (ex-message e))))

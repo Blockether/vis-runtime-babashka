@@ -34,7 +34,7 @@
    'vis/contract "Read the contract of an admitted tool."
    'vis/tools "List the public tool names."
    'vis/defs "List session definitions or read the source of a helper."
-   'vis/gather "Run thunks together and return results in order."})
+   'vis/gather "Deref calls already in flight and return values in order."})
 
 (defn- qualified-symbol [[space member]] (symbol (str space) (str member)))
 
@@ -186,16 +186,28 @@
 
 (defn install-sdk!
   "Load local builders and install their host-facing operations."
-  [tools mcp request! fail!]
+  [tools mcp request! fail! async-tool]
   (let [admit (partial admitted tools request! fail!)]
     (tasks/install! (partial options fail!) fail!)
     (views/install-state! admit (partial options fail!) fail!)
-    (coordination/install! mcp admit fail!)
-    (install-catalog! tools mcp)))
+    (coordination/install! mcp admit fail! async-tool)
+    (install-catalog! tools mcp)
+    (doseq [sym '[vis/all vis/next-page vis/pages vis/read-attachment vis/snapshot vis/send vis/logs
+                  vis/wait vis/wait-first vis/result vis/mcp! vis/mcp-prompts vis/mcp-prompt
+                  vis.ui/state vis.ui/events vis.ui/changed vis.ui/patch vis.ui/close
+                  vis.ui/image vis.ui/media vis.ui/picture vis.ui.canvas/picture vis.ui.picture/type]]
+      (alter-var-root (resolve sym) #(async-tool (str sym) %)))
+    (alter-var-root (resolve 'vis/cancel)
+                    (fn [cancel]
+                      (let [cancel-task (async-tool "vis/cancel" cancel)]
+                        (fn [handle]
+                          (if-let [cancel-call (:vis/cancel-call (meta handle))]
+                            (cancel-call)
+                            (cancel-task handle))))))))
 
-(defn refresh-mcp! [tools mcp slots request! fail!]
+(defn refresh-mcp! [tools mcp slots request! fail! async-tool]
   (coordination/refresh! mcp (get slots "session_mcp_catalogs" {})
-                         (partial admitted tools request! fail!) fail!))
+                         (partial admitted tools request! fail!) fail! async-tool))
 
 (def ^:private grep-aliases
   {"path" "paths" "dir" "paths" "dirs" "paths"

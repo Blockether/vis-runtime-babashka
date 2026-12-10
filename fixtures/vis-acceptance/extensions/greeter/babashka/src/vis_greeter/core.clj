@@ -1,6 +1,6 @@
-(ns vis-greeter.core)
+(ns vis-greeter.core (:require [vis :as vis]))
 
-(defn greet
+(vis/defasync greet
   "Return a greeting for a name."
   [name]
   (str "Hello, " name "!"))

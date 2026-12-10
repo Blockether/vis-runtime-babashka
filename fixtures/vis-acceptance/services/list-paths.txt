@@ -1,1 +1,1 @@
-(let [p (vis/ls ["." "packages"] {:limit 1})] (println (vector? (:next-offset p)) (some? (vis/next-page p))))
+(let [p @(vis/ls ["." "packages"] {:limit 1})] (println (vector? (:next-offset p)) (some? @(vis/next-page p))))

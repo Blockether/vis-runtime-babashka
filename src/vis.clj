@@ -209,21 +209,23 @@
   ([page max-pages] (page-window page {"max_pages" (encode max-pages)})))
 
 (defn gather
-  [& thunks]
-  (let [tasks
-        (mapv #(future (try {:value (%)} (catch Throwable t {:error t}))) thunks)
-
-        results
-        (mapv deref tasks)]
-
-    (when-let [[slot failure] (first (keep-indexed (fn [i r]
-                                                     (when-let [e (:error r)]
-                                                       [i e]))
-                                                   results))]
-      (throw (ex-info (str "Gather call " (inc slot) " failed: " (ex-message failure))
-                      {:slot slot}
-                      failure)))
+  "Deref calls already in flight and return their values in order."
+  [& calls]
+  (let [results (mapv #(try {:value @%} (catch Exception e {:error e})) calls)]
+    (when-let [error (some :error results)] (throw error))
     (mapv :value results)))
+
+(defmacro defasync
+  "Define an extension handler that starts on a future and returns it."
+  [name & decls]
+  (let [[doc decls] (if (string? (first decls)) [(first decls) (next decls)] [nil decls])
+        [args & body] decls]
+    `(defn ~(vary-meta name assoc :vis/async true) ~@(when doc [doc]) ~args (future ~@body))))
+
+(defmacro defasync-
+  "Define a private async extension handler."
+  [name & decls]
+  `(defasync ~(vary-meta name assoc :private true) ~@decls))
 
 (def ^:dynamic ^:no-doc *setting-readers* {})
 (def ^:dynamic ^:no-doc *settings-reading* #{})
@@ -236,7 +238,7 @@
     (if (and reader (not (contains? *settings-reading* id)))
       (let [root (context/call! :setting-root nil)
             value (binding [*settings-reading* (conj *settings-reading* id)]
-                    (reader {"root" root}))]
+                    @(reader {"root" root}))]
         (context/call! :setting {"id" id "default" value}))
       (context/call! :setting id))))
 

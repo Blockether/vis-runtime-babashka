@@ -193,7 +193,7 @@
   (it "checks the names of private handlers without running the entry"
       (fixture! *root* "{}")
       (spit (fs/file *root* "babashka/extension.bb")
-            "(ns fixture.core) (defn- greet-user [name] name) (throw (Exception. \"Do not run.\"))")
+            "(ns fixture.core (:require [vis :as vis])) (vis/defasync- greet-user [name] name) (throw (Exception. \"Do not run.\"))")
       (let [request {:root (str *root*) :implementation "babashka/extension.bb#fixture.core"
                      :declaration {:tools [{:id "greet_user"}]}}]
         (expect (= {:ok true :problems []} (tool! "inspect" request)))
@@ -215,11 +215,21 @@
                          "hooks" [{"id" "other"}]}
             request {:root (str *root*) :implementation locator :declaration declaration}
             bind #(bindings/bind! (str *root*) locator % {})]
-        (spit entry (str "(ns " ns-name ") (defn echo [] 1) (defn context [_] {})"))
+        (spit entry (str "(ns " ns-name " (:require [vis :as vis])) (vis/defasync echo [] 1) (vis/defasync context [_] {})"))
         (expect (= [] (:problems (tool! "inspect" request))))
         (expect (= ["context" "echo"] (get-in (bind declaration) [:reply :bound])))
         (expect (= "Cannot bind local function missing."
                    (try (bind (assoc declaration "tools" [{"id" "missing"}]))
+                        (catch Exception e (ex-message e)))))))
+
+  (it "rejects a synchronous handler at bind"
+      (fixture! *root* "{}")
+      (let [ns-name (gensym "sync-fixture-")
+            locator (str "babashka/extension.bb#" ns-name)
+            declaration {"tools" [{"id" "echo"}]}]
+        (spit (fs/file *root* "babashka/extension.bb") (str "(ns " ns-name ") (defn echo [] 42)"))
+        (expect (= "Use vis/defasync for handler echo."
+                   (try (bindings/bind! (str *root*) locator declaration {})
                         (catch Exception e (ex-message e)))))))
 
   (it "rejects a declared callback defined as a non-function"

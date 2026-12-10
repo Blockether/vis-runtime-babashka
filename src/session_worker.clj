@@ -26,6 +26,8 @@
 
 (def ^:dynamic ^:private *block-id* nil)
 
+(def ^:dynamic ^:private *tool-call* nil)
+
 (def ^:private ^:const output-limit (* 64 1024))
 
 (def ^:private ^:const chunk-limit 4096)
@@ -145,7 +147,8 @@
         guarded! (fn [f]
                    (locking lock
                      (when-let [call @active]
-                       (when (and (= id (:id call)) (identical? (:thread call) (Thread/currentThread)))
+                       (when (and (= id (:id call)) (or (identical? (:thread call) (Thread/currentThread))
+                               (and *tool-call* (not @(:cancelled *tool-call*)))))
                          (try (f call)
                               (catch Exception e
                                 (reset! failure e)
@@ -224,33 +227,110 @@
   (when @closing
     (sdk/fail! (update-keys (get-in @active [:interrupted :error]) name))))
 
-(defn- host-call!
+(defn- rpc-start!
   [{:keys [lock active pending reverse-id frame-limit] :as peer} service token payload!]
   (locking lock (check-call! peer service token))
-  (let [payload (wire-value (payload!))
-        [id result] (locking lock
-                      (check-call! peer service token)
-                      (when (>= (count @pending) max-pending)
-                        (sdk/fail! "pending_limit" "Too many host calls are waiting."))
-                      (let [id (inc @reverse-id)
-                            result (promise)
-                            raw (frame-bytes {:id id :op "host_call" :call (:block @active)
-                                              :service service :payload payload})]
-                        (when (> (dec (alength ^bytes raw)) @frame-limit)
-                          (sdk/fail! "frame_limit" "The host call exceeds the byte limit."))
-                        (when (> id max-id)
-                          (sdk/fail! "request_limit" "The worker has no more request IDs."))
-                        (send! peer raw false)
-                        (reset! reverse-id id)
-                        (swap! pending assoc id result)
-                        [id result]))]
-    (try (let [{:strs [value error]} @result]
-           (if error (sdk/fail! error) value))
-         (catch InterruptedException e
-           (if-let [error (get (deref result 0 nil) "error")]
-             (sdk/fail! error)
-             (throw e)))
-         (finally (locking lock (swap! pending dissoc id))))))
+  (let [payload (wire-value (payload!))]
+    (locking lock
+      (check-call! peer service token)
+      (when (some-> *tool-call* :cancelled deref)
+        (sdk/fail! "cancelled" "The tool call was cancelled."))
+      (when (>= (count @pending) max-pending)
+        (sdk/fail! "pending_limit" "Too many host calls are waiting."))
+      (let [id (inc @reverse-id)
+            result (promise)
+            raw (frame-bytes {:id id :op "host_call" :call (:block @active)
+                              :service service :payload payload})]
+        (when (> (dec (alength ^bytes raw)) @frame-limit)
+          (sdk/fail! "frame_limit" "The host call exceeds the byte limit."))
+        (when (> id max-id)
+          (sdk/fail! "request_limit" "The worker has no more request IDs."))
+        (send! peer raw false)
+        (reset! reverse-id id)
+        (swap! pending assoc id result)
+        (when *tool-call*
+          (reset! (:wire *tool-call*) id)
+          (deliver (:started *tool-call*) nil))
+        [id result]))))
+
+(defn- rpc-take!
+  [{:keys [lock pending]} [id result]]
+  (try (let [{:strs [value error]} @result]
+         (if error (sdk/fail! error) value))
+       (catch InterruptedException e
+         (if-let [error (get (deref result 0 nil) "error")]
+           (sdk/fail! error)
+           (throw e)))
+       (finally (locking lock (swap! pending dissoc id)))))
+
+(defn- host-call! [peer service token payload!]
+  (rpc-take! peer (rpc-start! peer service token payload!)))
+
+(defn- cancel-local!
+  [{:keys [lock pending]} {:keys [wire cancelled result]}]
+  (locking lock
+    (when (compare-and-set! cancelled false true)
+      (let [error {"code" "cancelled" "message" "The tool call was cancelled."}]
+        (deliver result {:error (ex-info (get error "message") {:code "cancelled" ::sdk/fault true})})
+        (when-let [id @wire]
+          (when-let [reply (get @pending id)]
+            (swap! pending dissoc id)
+            (deliver reply {"error" error})))))))
+
+(defn- start-tool!
+  [{:keys [lock active] :as peer} tool call!]
+  (let [entry {:tool tool :at (some-> guest/*at* deref) :wire (atom nil)
+               :cancelled (atom false) :started (promise) :result (promise)}
+        {:keys [started result]} entry
+        key (Object.)
+        calls (locking lock
+                (let [{:keys [id calls]} @active]
+                  (when-not (and *block-id* (= *block-id* id) (some? @calls))
+                    (sdk/fail! "no_active_block" "The call does not belong to the active block."))
+                  (when (>= (count @calls) 1024)
+                    (sdk/fail! "pending_limit" "Deref or cancel earlier tool calls first."))
+                  (swap! calls assoc key entry)
+                  calls))
+        take! (fn []
+                (try
+                  (let [{:keys [value error]} @result]
+                    (when @(:cancelled entry) (sdk/fail! "cancelled" "The tool call was cancelled."))
+                    (if error (throw error) value))
+                  (catch InterruptedException e
+                    (if-let [error (get-in @active [:interrupted :error])]
+                      (sdk/fail! (update-keys error name))
+                      (throw e)))
+                  (finally (swap! calls dissoc key))))
+        cancel! (fn []
+                  (locking lock
+                    (when (contains? @calls key)
+                      (cancel-local! peer entry)
+                      (swap! calls dissoc key)
+                      true)))]
+    ;; Service adapters can issue more than one RPC. Run the whole adapter
+    ;; concurrently, but hand back the handle only after the first frame is queued.
+    (future
+      (binding [*tool-call* entry]
+        (let [out (try {:value (call!)} (catch Throwable e {:error e}))]
+          (deliver result out)
+          (deliver started out))))
+    @started
+    (with-meta (reify clojure.lang.IDeref (deref [_] (take!))) {:vis/cancel-call cancel!})))
+
+(defn- async-tool [peer tool f]
+  (with-meta (fn [& args]
+               (if *tool-call*
+                 (apply f args)
+                 (start-tool! peer tool #(apply f args))))
+    (meta f)))
+
+(defn- close-tool-calls!
+  [{:keys [lock active] :as peer} id]
+  (locking lock
+    (when (= id (:id @active))
+      (let [entries (vals (first (reset-vals! (:calls @active) nil)))]
+        (doseq [entry entries] (cancel-local! peer entry))
+        (sort-by (juxt (comp :line :at) (comp :column :at) :tool) entries)))))
 
 (defn- bounded ^String [^String s] (subs s 0 (.offsetByCodePoints s 0 (min 4096 (text-size s)))))
 
@@ -270,6 +350,7 @@
 
 (defn- finish-eval!
   [{:keys [active closing] :as peer} {:keys [id output interrupted]} result]
+  (close-tool-calls! peer id)
   (flush-output! peer @active)
   (let [value (if interrupted
                 {:error (:error interrupted) :settled false}
@@ -297,7 +378,20 @@
         (let [result (try {:value (guest/read-block guest source
                                                      #(let [value (guest/eval-form guest history %)]
                                                         (.flush out) value))}
-                          (catch Throwable e {:error (guest-error "eval_error" e source @guest/*at*)}))]
+                          (catch Throwable e {:error (guest-error "eval_error" e source @guest/*at*)}))
+              unawaited (close-tool-calls! peer id)
+              result (if (seq unawaited)
+                       (let [{:keys [at]} (first unawaited)
+                             names (->> unawaited (take 8) (map (fn [{:keys [tool at]}]
+                                                                (str tool (when-let [line (:line at)] (str " (line " line ")")))))
+                                        (str/join ", "))
+                             message (str "Deref, gather or cancel every tool call. Unawaited: " names
+                                          (when (> (count unawaited) 8) ", …") ".")
+                             error (guest-error "unawaited_call" (ex-info message {}) source at)]
+                         (if (:error result)
+                           (update-in result [:error :message] #(bounded (str % "\n\n" (:message error))))
+                           {:error error}))
+                       result)]
           (if (:error result)
             result
             (try (update result :value wire-value)
@@ -370,7 +464,7 @@
                  (vector? remove) (<= (count remove) 1024) (every? name? remove)
                  (= (count remove) (count (set remove))))
     (sdk/fail! "invalid_binding" "Give tool contracts and a list of IDs to remove."))
-  (sdk/bind-tools! tools mcp add remove #(host-call! peer %1 %2 %3)))
+  (sdk/bind-tools! tools mcp add remove #(host-call! peer %1 %2 %3) (partial async-tool peer)))
 
 (defn- bind!
   [{:keys [active guest slots tools mcp] :as peer} id op request]
@@ -385,7 +479,7 @@
                                         (map? data) (valid-limits? data 0))
                            (sdk/fail! "invalid_binding" "Give data slots as an object."))
                          (sdk/bind-data! guest slots data)))
-         (services/refresh-mcp! tools mcp @slots #(host-call! peer %1 %2 %3) sdk/fail!)
+         (services/refresh-mcp! tools mcp @slots #(host-call! peer %1 %2 %3) sdk/fail! (partial async-tool peer))
          (reply! peer id nil)
          (catch clojure.lang.ExceptionInfo e
            (if (::sdk/fault (ex-data e))
@@ -512,7 +606,7 @@
       (try (let [text (if sealed? (transfer/utf8 (transfer/take-upload! upload source_ref transfer/source-limit)) source)
                  thread (daemon-thread "session-eval" #(evaluate! peer id text))]
              (reset! active {:id id :block block :output (output-buffer @frame-limit)
-                             :deadline (when ms (+ (now-ms) (long ms))) :thread thread})
+                             :deadline (when ms (+ (now-ms) (long ms))) :thread thread :calls (atom {})})
              (.start thread))
            (catch Exception _
              (reject! peer id "invalid_source" "Give a valid sealed UTF-8 source transfer."))))))
@@ -578,7 +672,8 @@
       (binding [*ns* guest]
         (refer 'clojure.core)
         (alias 'vis 'vis))
-      (services/install-sdk! (:tools peer) (:mcp peer) #(host-call! peer %1 %2 %3) sdk/fail!)
+      (services/install-sdk! (:tools peer) (:mcp peer) #(host-call! peer %1 %2 %3) sdk/fail!
+                             (partial async-tool peer))
       (.start writer)
       (try (loop [last-id 0]
              (when-let [frame (read-frame! in @(:frame-limit peer))]
@@ -594,6 +689,7 @@
              (let [thread (locking lock
                             (when-let [call @(:active peer)]
                               (interrupt! peer (fault "host_closed" "The host connection closed.") nil)
+                              (close-tool-calls! peer (:id call))
                               (reset! (:active peer) nil)
                               (:thread call)))]
                (.close socket)

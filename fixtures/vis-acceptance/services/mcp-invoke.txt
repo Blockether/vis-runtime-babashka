@@ -1,1 +1,1 @@
-(println (get-in (vis/result (bb_fixture/echo {:msg "sdk"})) ["content" 0 "text"]))
+(println (get-in @(vis/result @(bb_fixture/echo {:msg "sdk"})) ["content" 0 "text"]))

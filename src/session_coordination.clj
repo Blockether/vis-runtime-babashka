@@ -59,7 +59,7 @@
         (group-by #(str/replace % #"[^A-Za-z0-9_]" "_") (keys schemas))))
 
 (defn- refresh-members!
-  [mcp servers door fail! schemas]
+  [mcp servers door fail! schemas async-tool]
   (let [before (members mcp)
         token (:session-tasks/token (meta door))
         rows (when door
@@ -94,14 +94,14 @@
                                      v (if active? current
                                            (intern ns member
                                                    (with-meta
-                                                     (fn [& args]
+                                                     (async-tool (str qualified) (fn [& args]
                                                        (when-not (identical? binding (get-in @mcp [:members qualified :binding]))
                                                          (fail! "stale_binding" "The MCP tool is no longer available."))
                                                        (when (> (count args) 2)
                                                          (fail! "invalid_arguments" "Give at most two MCP argument maps."))
                                                        (tasks/completed
                                                         "mcp" (door {"server" server "tool" exact "exact" true
-                                                                     "arguments" (apply arguments fail! args)})))
+                                                                     "arguments" (apply arguments fail! args)}))))
                                                      {:vis/transient-tool true})))]
                                  (alter-meta! v assoc :doc summary :contract contract)
                                  [qualified {:id (str qualified) :route route :binding binding :var v
@@ -110,13 +110,13 @@
 
 (defn refresh!
   "Refresh cached aliases from the new host slot and revoke stale routes."
-  [mcp servers admitted fail!]
+  [mcp servers admitted fail! async-tool]
   (locking mcp
     (let [old @mcp
           retained (into {} (filter (fn [[server _]]
                                       (= (get-in servers [server "catalog"])
                                          (get-in old [:servers server "catalog"])))) (:schemas old))]
-      (refresh-members! mcp servers (admitted mcp-id) fail! retained))))
+      (refresh-members! mcp servers (admitted mcp-id) fail! retained async-tool))))
 
 (defn- call-mcp [mcp invoke fail! server tool args]
   (let [[server] (server! mcp fail! server)]
@@ -180,7 +180,7 @@
 
 (defn install!
   "Install derived MCP helpers and names whose host service is not available."
-  [mcp admitted fail!]
+  [mcp admitted fail! async-tool]
   (intern 'vis 'mcp!
           (fn [requested]
             (let [[server] (server! mcp fail! requested)
@@ -194,7 +194,7 @@
                       schemas (assoc schemas server (into {} (keep (fn [row]
                                                                      (when (string? (get row "name"))
                                                                        [(get row "name") row]))) rows))]
-                  (refresh-members! mcp servers door fail! schemas)))
+                  (refresh-members! mcp servers door fail! schemas async-tool)))
               (mapv #(get % "name") rows))))
   (intern 'vis 'mcp-prompts
           (fn [server & [opts]]

@@ -1,1 +1,1 @@
-(prn (vis/gather #(gh/runs {:limit 3}) #(gh/runs {:limit 2})))
+(prn (vis/gather (gh/runs {:limit 3}) (gh/runs {:limit 2})))

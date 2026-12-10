@@ -1,1 +1,1 @@
-(let [[child] (council/run ["Check"]) [following] (council/run [{:child child :task "Again"}])] (println "ready"))
+(let [[child] @(council/run ["Check"]) [following] @(council/run [{:child child :task "Again"}])] (println "ready"))

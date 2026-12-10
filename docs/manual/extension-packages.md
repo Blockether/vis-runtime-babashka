@@ -30,7 +30,7 @@ locator. This map can contain entries for other runtimes:
 ```
 
 Vis replaces `_` with `-` and joins group or callback segments with `--`. For example,
-`greetings.say_hello` binds `greetings--say-hello`. You can use a private Var.
+`greetings.say_hello` binds `greetings--say-hello`. Define handlers with `vis/defasync` or `vis/defasync-`.
 
 Write tool IDs, parameters, result schemas, and tool help in `vis-extension.json`. Add
 `babashka/bb.edn`. Use `{}` if you have no dependencies or source directories.
@@ -43,7 +43,7 @@ runtime. Vis appends that text to the common `prompt`.
 
 1. Review the package and its dependencies. Install only code you trust.
 2. Select Babashka, then run `vis-agent extension install ./greeter --project --trust`.
-3. Start Vis or run `/reload`. Run `(greeter/greet "Ada")` in a Babashka block. The tool returns
+3. Start Vis or run `/reload`. Run `@(greeter/greet "Ada")` in a Babashka block. The tool returns
    `Hello, Ada!`.
 
 ## Install a new version

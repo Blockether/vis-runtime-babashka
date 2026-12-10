@@ -44,7 +44,7 @@
         [["a stored image is no longer pending in the next block"
           (fn []
             (let [calls (atom 0)
-                  code (str "(def smoke-image (vis/attach "
+                  code (str "(def smoke-image @(vis/attach "
                             "(.decode (java.util.Base64/getDecoder) "
                             "\"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a0ioAAAAASUVORK5CYII=\") "
                             "{:filename \"smoke.png\"}))")]
@@ -56,22 +56,22 @@
                 (let [turn (request! handler :post (str uri "/turns") 202 "turn"
                                      {:request "Store the image."})]
                   (#'fixture/await-terminal! sid (get turn "turn_id"))))
-              (run! (str "(let [row (vis/attachment smoke-image)] "
+              (run! (str "(let [row @(vis/attachment smoke-image)] "
                          "(println (= (get smoke-image \"id\") (get row \"id\")) "
                          "(pr-str (get row \"is_pending\"))))"))))
           #(= {"result" "true false" "is_error" false} %)]
          ["a model-only CSV does not print a table preview"
           (fn []
             (spit (fs/file root "preview.csv") "Name,Count\na,1\n")
-            (let [block (run! (str "(vis/attach \"preview.csv\") "
-                                   "(vis/attach \"preview.csv\" {:audience \"model\" :filename \"hidden.csv\"})"))]
+            (let [block (run! (str "@(vis/attach \"preview.csv\") "
+                                   "@(vis/attach \"preview.csv\" {:audience \"model\" :filename \"hidden.csv\"})"))]
               {:error? (get block "is_error") :stdout (:stdout @outcome)}))
           (fn [{:keys [error? stdout]}]
             (and (false? error?) (string? stdout)
                  (= 1 (count (re-seq #"````vis-table" stdout)))
                  (not (str/includes? stdout "hidden.csv"))))]
          ["apropos finds the named board issue builder"
-          #(run! "(prn (mapv :name (vis/apropos \"^vis.ui.board/issue$\")))")
+          #(run! "(prn (mapv :name @(vis/apropos \"^vis.ui.board/issue$\")))")
           #(= {"result" "[\"vis.ui.board/issue\"]" "is_error" false} %)]]
         failed (reduce (fn [failed [label run-case passes?]]
                          (let [observed (run-case)]
@@ -106,17 +106,17 @@
               (and (= {"result" "smoke stdout" "is_error" false} block)
                    (= {:stdout "smoke stdout\n" :value 42 :settled true}
                       (select-keys @outcome [:stdout :value :settled]))) [block @outcome]))
-    (let [block (run! (str "(println (contains? (vis/main_agent_instructions) \"is_found\") "
+    (let [block (run! (str "(println (contains? @(vis/main_agent_instructions) \"is_found\") "
                            "(nil? (ns-resolve 'vis 'get_session)))"))]
       (check! "the gateway admits project guidance and omits disabled history"
               (= "true true" (get block "result")) [block @outcome]))
     (let [block (run! "(println (get (vis/contract 'vis/show) \"name\"))")]
       (check! "bind_tools projects public metadata instead of the transport contract"
               (= "vis/show" (get block "result")) block))
-    (let [block (run! "(print (vis/doc 'vis/show))")]
+    (let [block (run! "(print @(vis/doc 'vis/show))")]
       (check! "session.doc finds shared help using the bound public name"
               (and (false? (get block "is_error")) (str/includes? (get block "result") "(vis/show")) block))
-    (let [block (run! (str "(println (try (vis/show \"missing-smoke-file.txt\") "
+    (let [block (run! (str "(println (try @(vis/show \"missing-smoke-file.txt\") "
                            "(catch Exception e (:file/error-type (ex-data e)))))"))]
       (check! "the file service preserves the fault kind"
               (= "FileNotFoundError" (get block "result")) block))
@@ -129,24 +129,24 @@
                                                                     "args" [fixture "smoke-parity"]}}) "connected")))
         (check! "the generic adapter supplies MCP catalogs and routes exact calls"
                 (= "true echo: smoke"
-                   (get (run! (str "(vis/mcp! 'smoke-fixture) "
+                   (get (run! (str "@(vis/mcp! 'smoke-fixture) "
                                    "(println (contains? (vis/contract 'smoke_fixture/echo) \"properties\") "
-                                   "(get-in (vis/result (smoke_fixture/echo {:msg \"smoke\"})) "
+                                   "(get-in @(vis/result @(smoke_fixture/echo {:msg \"smoke\"})) "
                                    "[\"content\" 0 \"text\"]))")) "result")))
         (finally (mcp/clear-session-servers! sid))))
-    (let [block (run! (str "(let [app (vis/attach (vis.ui/app \"Fixture\" (vis.ui/heading \"title\" \"Before\"))) "
-                           "w (vis.ui/changed app) cancelled (vis.ui/changed app) "
-                           "snap (vis/snapshot w) stopped (vis/cancel cancelled) "
-                           "events (vis.ui/events app) patched (vis.ui/patch app {:ops [{:op \"set\" :node-id \"title\" :text \"After\"}]}) "
-                           "ready (vis/result w 2000) done (vis/wait-first [w] 2000) "
-                           "closed (vis.ui/close app {:reason \"completed\" :summary \"Done\"})] "
+    (let [block (run! (str "(let [app @(vis/attach (vis.ui/app \"Fixture\" (vis.ui/heading \"title\" \"Before\"))) "
+                           "w @(vis.ui/changed app) cancelled @(vis.ui/changed app) "
+                           "snap @(vis/snapshot w) stopped @(vis/cancel cancelled) "
+                           "events @(vis.ui/events app) patched @(vis.ui/patch app {:ops [{:op \"set\" :node-id \"title\" :text \"After\"}]}) "
+                           "ready @(vis/result w 2000) done @(vis/wait-first [w] 2000) "
+                           "closed @(vis.ui/close app {:reason \"completed\" :summary \"Done\"})] "
                            "(println (map? snap) stopped (count (get events \"events\")) "
                            "(get patched \"seq\") (map? ready) (count (:done done)) (get closed \"is_open\")))"))]
       (check! "the live app supports events, patches, close and general Tasks"
               (= "true true 0 1 true 1 false" (get block "result")) [block @outcome]))
     (let [block (run! (str "(let [b (.decode (java.util.Base64/getDecoder) "
                            "\"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a0ioAAAAASUVORK5CYII=\")] "
-                           "(println (:width (vis.ui/picture b)) (vis.ui.picture/type b)))"))]
+                           "(println (:width @(vis.ui/picture b)) @(vis.ui.picture/type b)))"))]
       (check! "the live media service accepts bytes and probes a picture"
               (= "1 image/png" (get block "result")) [block @outcome]))
     (display-smoke! handler root sid uri run! outcome)

@@ -60,7 +60,8 @@
           names (set (keep (fn [form]
                              (when (and (seq? form)
                                         (#{'def 'defn 'defn- 'clojure.core/def
-                                           'clojure.core/defn 'clojure.core/defn-} (first form)))
+                                           'clojure.core/defn 'clojure.core/defn-
+                                           'vis/defasync 'vis/defasync- 'defasync 'defasync-} (first form)))
                                (second form))) forms))
           required (map (comp handler-symbol first) (tools declaration))
           callback-ids (callbacks declaration)
@@ -95,6 +96,9 @@
                        (when-not (and (var? v) (not (:macro (meta v))) (fn? @v)
                                       (= (str entry) (:file (meta v))))
                          (throw (ex-info (str "Cannot bind local function " id ".") {})))
+                       (when-not (:vis/async (meta v))
+                         (throw (ex-info (str "Use vis/defasync for handler " id ".")
+                                         {:code "sync_handler"})))
                        v))
           tools (into {} (map (fn [[id row]] [id [(resolve! id) (get row "parameters")]]))
                       (tools declaration))

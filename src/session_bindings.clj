@@ -102,7 +102,7 @@
     [kept planned replaced]))
 
 (defn bind-tools!
-  [tools mcp add remove invoke!]
+  [tools mcp add remove invoke! async-tool]
   (let [current @tools
         [kept planned replaced] (plan-tools current mcp add remove)]
     (doseq [id replaced
@@ -119,7 +119,8 @@
                                _ (when (and alias (= alias (get (ns-interns space) member)))
                                    (ns-unmap space member))
                                v (or sdk-var (intern (or (find-ns space) (create-ns space)) member
-                                                       (services/wrap id tools mcp invoke invoke! fail!)))]
+                                                       (async-tool (str space "/" member)
+                                                                   (services/wrap id tools mcp invoke invoke! fail!))))]
                            (when-not sdk-var
                              (coordination/claim! v)
                              (alter-meta! v assoc :doc summary :contract contract))

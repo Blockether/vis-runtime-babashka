@@ -1,1 +1,1 @@
-(let [job (fixture/job 41)] (println (get job "kind") (vis/result job 3000)))
+(let [job @(fixture/job 41)] (println (get job "kind") @(vis/result job 3000)))

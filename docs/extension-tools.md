@@ -7,7 +7,8 @@ The [Greeter declaration](../examples/vis-greeter/vis-extension.json) uses the l
 `babashka/extension.bb#vis-greeter.core`. The path names the entry file. The fragment after `#`
 names its namespace. Use local functions. A tool ID such as `greet_user` binds `greet-user`.
 A grouped ID such as `people.greet_user` binds `people--greet-user`.
-The function can be private.
+Define each handler with `vis/defasync` or `vis/defasync-` for a private Var. The worker refuses
+synchronous handlers at bind.
 
 Set `vis-prompt` to add text for Babashka. The worker returns that text at bind time.
 Vis appends the text to the common `prompt` in the declaration.
@@ -28,7 +29,7 @@ that message to the caller.
 ## Host services
 
 Require `[vis :as vis]` in the extension namespace. The worker binds the host
-context for each tool or callback. Call host functions on the tool thread.
+context for each tool or callback. Use host functions only while that call is active.
 
 Extensions that require `vis.extension` must change the import to `vis`. Use
 `vis.ui` and namespaces such as `vis.ui.table` to build views.
@@ -108,16 +109,16 @@ Add callback rows to `vis-extension.json`. Bind by callback ID. For example,
 `slash_commands/greet` binds `slash-commands--greet`. A handler takes one map with string keys.
 
 ```clojure
-(defn- slash-commands--greet [event]
+(vis/defasync- slash-commands--greet [event]
   (let [[person] (get event "args")]
     {:title (str "Hello, " person "!")}))
 
-(defn- hooks--check-block [event]
+(vis/defasync- hooks--check-block [event]
   (let [[block] (get event "args")]
     (when (= "(println :draft)" (get block "code"))
       {:marker :block :reason "Use a final value, not the draft marker."})))
 
-(defn- prompt [env]
+(vis/defasync- prompt [env]
   (str "Work in " (get env "session_root") "."))
 ```
 

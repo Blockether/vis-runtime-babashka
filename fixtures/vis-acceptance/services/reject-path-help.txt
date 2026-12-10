@@ -1,1 +1,1 @@
-(prn (vis/doc "../sessions.db"))
+(prn @(vis/doc "../sessions.db"))

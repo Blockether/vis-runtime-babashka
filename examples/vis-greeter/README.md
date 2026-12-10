@@ -9,7 +9,7 @@ Select the Babashka runtime. From this repository root, review the example and i
 vis-agent extension install ./examples/vis-greeter --project --trust
 ```
 
-Start Vis or use `/reload`. Call `(greeter/greet "Ada")` in a Babashka block.
+Start Vis or use `/reload`. Call `@(greeter/greet "Ada")` in a Babashka block.
 The result is `Hello, Ada!`.
 
 To list a public copy in Extension Center, submit the GitHub repository URL. Set

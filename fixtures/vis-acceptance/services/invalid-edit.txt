@@ -1,1 +1,1 @@
-(println (vis/edit {{form-1}} "second" "changed\r\nagain"))
+(println @(vis/edit {{form-1}} "second" "changed\r\nagain"))

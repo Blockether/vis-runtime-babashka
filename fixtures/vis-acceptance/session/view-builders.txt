@@ -1,19 +1,19 @@
-(let [pic (vis.ui/picture "sample.png")
+(let [pic @(vis.ui/picture "sample.png")
                                 _ (assert (pos? (:width pic)))
-                                app (vis/attach
+                                app @(vis/attach
                                       (vis.ui/app "Builders" {:shortcuts [(vis.ui.app/shortcut "q" "quit")]}
-                                        (vis.ui/grid "grid" [(vis.ui/image "image" "sample.png" "Sample")])
-                                        (vis.ui/media "media" "https://example.test/a.mp3" "Audio" {:kind :audio})
+                                        (vis.ui/grid "grid" [@(vis.ui/image "image" "sample.png" "Sample")])
+                                        @(vis.ui/media "media" "https://example.test/a.mp3" "Audio" {:kind :audio})
                                         (vis.ui/canvas "canvas" [(vis.ui.canvas/shape "shape" "Start")
                                                                     (vis.ui.canvas/note "note" "Note" {:after (vis.ui.canvas/edge "shape")})])
                                         (vis.ui/board "board" [(vis.ui.board/column "todo" "To do")]
                                           {:issues [(vis.ui.board/issue "issue" "First" "todo")]})
                                         (vis.ui/toggle "choice" [(vis.ui.toggle/option "a" "A") (vis.ui.toggle/option "b" "B")])
                                         (vis.ui/scene "scene" 50 50)))
-                                state (vis.ui/state app)]
+                                state @(vis.ui/state app)]
                             (assert (= ["grid" "media" "canvas" "board" "toggle" "scene"]
                                        (mapv #(get % "type") (get-in state ["view" "nodes"]))))
                             (assert (= 200 (vis.ui.limit/bound :diff :threads)))
-                            (assert (= ["vis.ui.board/issue"] (mapv :name (vis/apropos "^vis.ui.board/issue$"))))
-                            (vis.ui/close app)
+                            (assert (= ["vis.ui.board/issue"] (mapv :name @(vis/apropos "^vis.ui.board/issue$"))))
+                            @(vis.ui/close app)
                             (println :builders-ok))

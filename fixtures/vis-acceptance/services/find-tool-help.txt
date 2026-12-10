@@ -1,1 +1,1 @@
-(prn (vis/apropos "gh.runs"))
+(prn @(vis/apropos "gh.runs"))

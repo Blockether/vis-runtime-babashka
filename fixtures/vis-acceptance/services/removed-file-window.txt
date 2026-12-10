@@ -1,1 +1,1 @@
-(try (vis/all snapshot-page) (catch Exception e (println (:file/error-type (ex-data e)))))
+(try @(vis/all snapshot-page) (catch Exception e (println (:file/error-type (ex-data e)))))

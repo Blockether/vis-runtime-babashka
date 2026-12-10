@@ -1,1 +1,1 @@
-(let [[c] (council/run ["Test"])] (println (get (vis/snapshot c) "status") (vis/cancel c) (get (vis/wait c 3000) "state")))
+(let [[c] @(council/run ["Test"])] (println (get @(vis/snapshot c) "status") @(vis/cancel c) (get @(vis/wait c 3000) "state")))

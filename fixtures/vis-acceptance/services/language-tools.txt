@@ -1,1 +1,1 @@
-(prn [(clj/run-tests) (py/run-tests) (js/run-tests) (music/status) (uplink/info) (spel/installed)])
+(prn [@(clj/run-tests) @(py/run-tests) @(js/run-tests) @(music/status) @(uplink/info) @(spel/installed)])
