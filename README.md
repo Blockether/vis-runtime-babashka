@@ -22,8 +22,8 @@ exist. The package contains source and metadata, not the Babashka executable.
 
 ## Run sessions
 
-The package runs extensions on all listed platforms and sessions on Linux and
-macOS. Old pins keep their session worker and checkpoint codec.
+The package runs extensions and sessions on all listed platforms. Old pins keep
+their session worker and checkpoint codec.
 
 Session definitions live across blocks. A checkpoint keeps tagged data and
 reports names it cannot save. Functions are not replayed on restore. If an

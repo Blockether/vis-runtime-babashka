@@ -30,7 +30,8 @@
        (finally (future-cancel task))))
 
 (defn- with-peer [test!]
-  (let [dir (fs/create-temp-dir {:prefix "vis-bb-peer-" :dir "/tmp"})
+  (let [dir (fs/create-temp-dir (cond-> {:prefix "vis-bb-peer-"}
+                                 (not (fs/windows?)) (assoc :dir "/tmp")))
         path (str (fs/path dir "s"))
         package (System/getenv "VIS_BB_TEST_PACKAGE")
         root (str (fs/absolutize (or package "src")))
@@ -51,7 +52,9 @@
                   (catch Throwable e
                     (when-let [exit (deref worker 50 nil)] (println (:err exit)))
                     (throw e))
-                  (finally (process/destroy-tree worker)))))
+                  (finally
+                    (process/destroy-tree worker)
+                    @worker))))
          (finally (fs/delete-tree dir)))))
 
 (defn- send-raw! [^SocketChannel socket ^bytes raw]
@@ -110,7 +113,33 @@
         (expect (= (str token "\n") (String. (.readNBytes ^InputStream in 65) StandardCharsets/UTF_8)))
         (f socket in)))))
 
-(defdescribe session-peer {:skip (when (fs/windows?) "No Windows session role.")}
+(defdescribe session-platform
+  (it "advertises the Windows session role"
+      (let [root (or (System/getenv "VIS_BB_TEST_PACKAGE") ".")
+            descriptor (json/parse-string-strict (slurp (fs/file root "vis-runtime.json")) true)]
+        (expect (some #{"session"} (:roles descriptor)))
+        (expect (not-any? #{"session"} (get-in descriptor [:platforms :windows-x64 :unavailable]))))))
+
+(defdescribe session-peer
+  (it "does not count the joined eval thread as background work"
+      (with-peer
+        (fn [host]
+          (hello! host)
+          (configure! host)
+          (doseq [id (range 3 35)]
+            (eval! host id (str id))
+            (expect (= ["ok" true id] ((juxt :status :reusable :value) (:value (receive! host)))))))))
+
+  (it "delivers the shutdown reply before EOF even when the host reads later"
+      (with-peer
+        (fn [host]
+          (hello! host)
+          (configure! host)
+          (send! host {:id 3 :op "shutdown"})
+          (Thread/sleep 100)
+          (expect (= {:id 3 :value {}} (receive! host)))
+          (expect (nil? (receive! host))))))
+
   (it "installs tools, runs eager calls in parallel, and fences both output streams"
       (with-peer
         (fn [host]
@@ -125,7 +154,8 @@
             (expect (= [{:eval 3 :revision 1 :tool "echo" :args {:word "a"}}
                         {:eval 3 :revision 1 :tool "echo" :args {:word "b"}}]
                        (mapv #(dissoc % :op :id) invokes)))
-            (expect (= [[1 "stdout" "hé\n"] [2 "stderr" "warning\n"]]
+            (expect (= [[1 "stdout" (str "hé" (System/lineSeparator))]
+                        [2 "stderr" (str "warning" (System/lineSeparator))]]
                        (mapv (juxt :seq :stream :text) output)))
             (doseq [{:keys [id args]} (reverse invokes)] (send! host {:id id :value (:word args)})))
           (expect (= {:status "ok" :reusable true :last_seq 2 :truncated false :value ["a" "b"]}
@@ -166,7 +196,7 @@
           (hello! host)
           (configure! host)
           (eval! host 3 "(println \"running\") (loop [i 0] (recur (unchecked-inc i)))")
-          (expect (= "running\n" (:text (receive! host))))
+          (expect (= (str "running" (System/lineSeparator)) (:text (receive! host))))
           (expect (= "accepted" (:value (exchange! host {:id 4 :op "interrupt" :eval 3 :reason "deadline"}))))
           (expect (= ["interrupted" false] ((juxt :status :reusable) (:value (receive! host)))))
           (expect (nil? (receive! host))))))
@@ -176,8 +206,8 @@
         (fn [host]
           (hello! host)
           (configure! host)
-          (eval! host 3 (str "(let [worker (Thread. (fn [] (Thread/sleep 60000)))] "
-                             "(.setDaemon worker true) (.start worker)) nil"))
+          (eval! host 3 (str "(let [started (promise) worker (Thread. (fn [] (deliver started true) (Thread/sleep 60000)))] "
+                             "(.setDaemon worker true) (.start worker) @started) nil"))
           (let [{:keys [reusable fault]} (:value (receive! host))]
             (expect (false? reusable))
             (expect (= "background_work" (:code fault))))

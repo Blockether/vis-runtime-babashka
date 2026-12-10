@@ -15,8 +15,8 @@ protocols.
   cutover replaces the old one in the same work.
 
 - Distribution starts at the executable `build-package [--archive] PLATFORM OUTPUT`
-  in the repository root. One package serves extensions and sessions. Windows
-  supports extensions only. The package does not include `bb`. Use the version in
+  in the repository root. One package serves extensions and sessions on each
+  listed platform. The package does not include `bb`. Use the version in
   `release.lock` for CI; the descriptor states the minimum system version.
 - Change `vis-runtime.json` `version` if the package payload changes.
 - Write SDK functions in `src/vis.clj` and `src/vis/`. Do not generate SDK code.

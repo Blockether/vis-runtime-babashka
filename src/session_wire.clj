@@ -125,7 +125,10 @@
            (write! socket raw)
            (reset! writing nil)
            (swap! used - n)
-           (when-not close? (recur))))
-       (catch java.io.IOException _ nil)
-       (catch InterruptedException _ nil)
-       (finally (.close socket))))
+           (if close?
+             ;; Finish sending before the reader closes the socket. Winsock
+             ;; can drop queued data when a peer closes the whole socket.
+             (.shutdownOutput socket)
+             (recur))))
+       (catch java.io.IOException _ (.close socket))
+       (catch InterruptedException _ (.close socket))))

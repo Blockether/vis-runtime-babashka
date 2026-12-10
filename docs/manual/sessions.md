@@ -1,6 +1,6 @@
 # Babashka sessions
 
-Babashka runs Clojure blocks in Vis sessions. Sessions are supported on macOS and Linux.
+Babashka runs Clojure blocks in Vis sessions on macOS, Linux, and Windows x64.
 
 ## When to use
 
@@ -11,7 +11,7 @@ Babashka runs Clojure blocks in Vis sessions. Sessions are supported on macOS an
 
 On the release or beta track, run `vis-agent update` to install the runtime adapter.
 Install Babashka 1.12.214 or later so `bb` is on `PATH`. The adapter does not
-include the interpreter. On Windows, it supports extensions but not sessions.
+include the interpreter.
 
 ## Select the session runtime
 

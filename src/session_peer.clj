@@ -125,20 +125,24 @@
                                                                :last_seq seq :truncated truncated)}
                   (not reusable?)))))
 
-(defn- start-eval! [{:keys [lock active phase ^SocketChannel socket] :as peer} {:strs [id revision] :as frame}]
+(defn- start-eval! [{:keys [lock active phase ^SocketChannel socket service-threads] :as peer} {:strs [id revision] :as frame}]
   (let [holder (promise)
         result (promise)
         thread (wire/daemon "session-eval"
                             #(deliver result
                                       (try (eval-block! peer @holder frame)
                                            (catch Throwable e {:status "error" :fault (exception-fault peer "eval_error" e)}))))
-        existing (set (keys (Thread/getAllStackTraces)))
+        ;; A started service thread may not be visible in the JVM snapshot yet.
+        existing (into (set service-threads) (keys (Thread/getAllStackTraces)))
         ticket {:id id :revision revision :thread thread :interrupted (atom nil) :running (atom false)
                 :calls (atom {}) :updates (ArrayBlockingQueue. 1) :invokes (atom 0) :output (atom {:seq 0 :bytes 0 :truncated false})}
         reap (wire/daemon "session-eval-reap"
                           #(try (.join ^Thread thread)
                                 (let [current (Thread/currentThread)
-                                      clean? (every? (fn [t] (or (identical? current t) (contains? existing t)))
+                                      ;; GraalVM can still report the joined thread while
+                                      ;; it detaches. It cannot run more guest code.
+                                      clean? (every? (fn [t] (or (identical? current t) (identical? thread t)
+                                                                (contains? existing t)))
                                                      (keys (Thread/getAllStackTraces)))
                                       report (if clean? @result
                                                  {:status "error" :fault (error peer "background_work" "Native background work outlived eval.")})]
@@ -285,7 +289,7 @@
                   (guest-eval/definitions guest excluded name))))
       (.start ^Thread writer)
       (.start ^Thread watchdog)
-      (try (read-loop! peer in)
+      (try (read-loop! (assoc peer :service-threads [writer watchdog]) in)
            (catch java.io.IOException e (when (.isOpen socket) (throw e)))
            (finally (.close socket)
                     (.interrupt ^Thread writer)
