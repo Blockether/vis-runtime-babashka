@@ -417,7 +417,9 @@
   ([client method route opts] (http/request! client method route opts)))
 
 (defn response-data
-  "Return JSON data, text, or bytes based on the content type. JSON object keys stay strings."
+  "Return JSON data, text, or bytes based on the content type. JSON object keys stay strings.
+  View event data stays as sent, including copy on activate and before_id on reorder.
+  A null before_id means move the item to the end."
   [response]
   (http/response-data response))
 

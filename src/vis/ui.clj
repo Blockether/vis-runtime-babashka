@@ -57,7 +57,8 @@
   ([id badges opts] (component :badge id opts {:badges (some-> badges vec)})))
 
 (defn button
-  "Add a button. On press, run local :on actions before sending the activate event."
+  "Add a button. Run :on actions on press. Set :is-local to skip the activate event.
+  A sort action is {\"$sort\" [state-path key]}."
   ([id label] (button id label nil))
   ([id label opts] (component :button id (merge (defaults :button :is-disabled) (schema/options opts))
                               {:label (str label)})))
@@ -124,7 +125,10 @@
   ([id opts] (component :divider id opts nil)))
 
 (defn each
-  "Repeat children for each item in an expression's list. Give an item key path, optional opts, then children."
+  "Repeat children for each item in an expression's list. Give an item key path, optional opts, then children.
+  Use :sort {:state state-path :keys {key {:path item-path :kind :text}}} for local sorting.
+  Use string sort keys. The kind can be :text (the default) or :number.
+  Set :is-reorderable to send reorder events. The items expression must be a literal list."
   [id items key & children]
   (let [[opts children] (options-and-nodes children)]
     (assoc (component :each id opts {:key key :children (vec children)}) :items items)))
@@ -271,7 +275,8 @@
   ([id items opts] (component :steps id opts {:steps (some-> items vec)})))
 
 (defn table
-  "Show a table with columns, and optional :rows or :groups."
+  "Show a table with columns, and optional :rows or :groups.
+  Set :is-sortable to sort by a column header, or :is-reorderable to send row reorder events."
   ([id columns] (table id columns nil))
   ([id columns opts] (component :table id opts {:columns (some-> columns vec)})))
 

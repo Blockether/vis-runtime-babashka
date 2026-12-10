@@ -155,10 +155,13 @@
                             :bind {:label {"$if" [(read-state "/show_done") "Hide done" "Show done"]}}
                             :hint "Done rows"})
                    (button "open-drawer" "Details" {:on [{"$set" ["/open" true]}]})
+                   (button "sort-name" "Sort by name" {:is-local true :on [{"$sort" ["/order" "name"]}]})
                    (ui/tabs "tabs" {:state "/tab" :default "list"}
                             (ui/section "list" "List"
                                         (ui/paragraph "count" "-" {:bind {:text (text {"$count" (read-state "/rows")} " rows")}})
-                                        (ui/each "rows" (read-state "/rows") "/id" {:empty "No rows"}
+                                        (ui/each "rows" (read-state "/rows") "/id"
+                                                 {:empty "No rows"
+                                                  :sort {:state "/order" :keys {"name" {:path "/name"}}}}
                                                  (ui/paragraph "name" "-"
                                                                {:when {"$or" [(read-state "/show_done") {"$not" {"$item" "/done"}}]}
                                                                 :bind {:text (text {"$index" true} ". " {"$item" "/name"})}})))
@@ -174,9 +177,23 @@
             actual (apply ui/app "Live logic" {:state (get fixture "state")} nodes)
             expected (-> fixture
                          (assoc "placement" "attachment")
-                         (assoc-in ["nodes" 2 "children" 1 "children" 1 "variant"] "text")
-                         (update-in ["nodes" 4] dissoc "id"))]
+                         (assoc-in ["nodes" 3 "children" 1 "children" 1 "variant"] "text")
+                         (update-in ["nodes" 5] dissoc "id"))]
         (expect (= expected (wire/value actual))))))
+
+(defdescribe view-event-payloads
+  (it "reads reorder and copy activation events without changing their fields"
+      (let [exchange {:case "view events" :route "GET /v1/apps/:view-id/events"
+                      "request" {"path" "/v1/apps/list/events" "query" "after=0" "headers" {}}
+                      "response" {"status" 200 "headers" {"content-type" "application/json"}
+                                  "body" {"json" {"events" [{"type" "reorder" "node_id" "rows"
+                                                               "item_id" "a" "before_id" nil "seq" 1 "at" 10}
+                                                              {"type" "activate" "node_id" "open"
+                                                               "copy" {"each_id" "rows" "key" "a"}
+                                                               "seq" 2 "at" 11}]
+                                                   "cursor" 2}}}}]
+        (direct! exchange)
+        (bound! exchange))))
 
 (defdescribe sdk-contract
   (it "uses the pinned version and only published SDK route templates"

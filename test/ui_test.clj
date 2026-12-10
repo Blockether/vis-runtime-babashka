@@ -3,6 +3,7 @@
             [clojure.string :as str]
             [lazytest.core :refer [defdescribe expect it]]
             [vis.internal.context :as context]
+            [vis.internal.wire :as wire]
             [vis.ui :as ui]
             [vis.ui.app]
             [vis.ui.canvas :as canvas]
@@ -109,7 +110,20 @@
                    (ui/section "s" "Section" {:when false :hint "Hide"} child)))))
   (it "keeps a null each expression"
       (expect (= {:id "rows" :type "each" :items nil :key "/id" :children []}
-                 (ui/each "rows" nil "/id")))))
+                 (ui/each "rows" nil "/id"))))
+  (it "keeps each and table sort and reorder options on the wire"
+      (let [items {"$lit" [{"id" "a" "score" 7}]}
+            sort-config {:state "/order" :keys {"by-score" {:path "/score" :kind :number}}}
+            each-node (ui/each "rows" items "/id" {:sort sort-config :is_reorderable true})
+            table (ui/table "scores" [{:id "score" :label "Score"}]
+                            {:is-sortable true :is-reorderable true})]
+        (expect (= {"id" "rows" "type" "each" "items" items "key" "/id" "children" []
+                    "sort" {"state" "/order" "keys" {"by-score" {"path" "/score" "kind" "number"}}}
+                    "is_reorderable" true}
+                   (wire/value each-node)))
+        (expect (= {"id" "scores" "type" "table" "columns" [{"id" "score" "label" "Score"}]
+                    "is_sortable" true "is_reorderable" true}
+                   (wire/value table))))))
 
 (defdescribe skeleton-options
   (it "uses default lines and variant and keeps an explicit null condition"

@@ -1,5 +1,6 @@
 (ns vis.internal.view-schema
-  "Read UI data from the Vis contract. Do not construct functions from it."
+  "Read field defaults and media rules from the Vis contract.
+  The builders are hand-written in vis.ui and its subnamespaces."
   (:require [cheshire.core :as json]
             [clojure.java.io :as io]
             [clojure.string :as str]))
