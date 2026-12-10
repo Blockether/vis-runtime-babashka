@@ -436,7 +436,7 @@
          (tick! peer)
          (if-let [[frame limit last?] (.poll outbox tick-ms TimeUnit/MILLISECONDS)]
            (do (write-frame! socket frame limit)
-               (when-not last? (recur)))
+               (if last? (.shutdownOutput socket) (recur)))
            (recur)))
        (catch InterruptedException _ nil)
        (catch IOException _ nil)
