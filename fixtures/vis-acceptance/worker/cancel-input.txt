@@ -1,1 +1,2 @@
-(ns vis-greeter.core (:require [vis :as vis])) (defn greet [name] (vis/ask! {:prompt name}) name)
+(ns vis-greeter.core (:require [vis :as vis]))
+(defn ^:vis/async greet [name] (future (vis/ask! {:prompt name}) name))

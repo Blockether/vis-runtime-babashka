@@ -1,1 +1,2 @@
-(ns vis-greeter.core (:require [vis :as vis])) (defn greet [path] (vis/shell! "unused"  {:read-only [path] :read-write [(vis/session-root)]}))
+(ns vis-greeter.core (:require [vis :as vis]))
+(defn ^:vis/async greet [path] (future (vis/shell! "unused"  {:read-only [path] :read-write [(vis/session-root)]})))

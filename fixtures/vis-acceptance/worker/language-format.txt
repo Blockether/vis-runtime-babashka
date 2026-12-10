@@ -1,1 +1,2 @@
-(ns vis-greeter.core) (defn format-source [lang source {:keys [run-count]}] (println "not protocol") {:language lang :source (apply str (repeat run-count source)) :changed [] :unchanged []})
+(ns vis-greeter.core)
+(defn ^:vis/async format-source [lang source {:keys [run-count]}] (future (println "not protocol") {:language lang :source (apply str (repeat run-count source)) :changed [] :unchanged []}))

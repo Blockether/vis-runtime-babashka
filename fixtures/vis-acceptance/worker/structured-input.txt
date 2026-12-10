@@ -1,1 +1,2 @@
-(ns vis-greeter.core (:require [vis :as vis])) (defn greet [title]   (vis/ask-form! {:title title :nodes     [{:id "name" :type :plaintext} {:id "pin" :type :password}]}))
+(ns vis-greeter.core (:require [vis :as vis]))
+(defn ^:vis/async greet [title] (future (vis/ask-form! {:title title :nodes     [{:id "name" :type :plaintext} {:id "pin" :type :password}]})))

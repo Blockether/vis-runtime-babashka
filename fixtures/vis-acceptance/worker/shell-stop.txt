@@ -1,1 +1,2 @@
-(ns vis-greeter.core (:require [vis :as vis])) (defn greet [mode] (if (= mode "slow") (let [{:keys [id]} (vis/shell! "sleep 120" {:shell-id "stop-me"})]   (vis/shell-wait id 120) mode) mode))
+(ns vis-greeter.core (:require [vis :as vis]))
+(defn ^:vis/async greet [mode] (future (if (= mode "slow") (let [{:keys [id]} (vis/shell! "sleep 120" {:shell-id "stop-me"})]   (vis/shell-wait id 120) mode) mode)))

@@ -1,1 +1,2 @@
-(ns vis-greeter.core (:require [vis :as vis])) (defn greet [_] {:path (System/getenv "PATH") :hello (vis/setting :hello) :token (vis/getenv "VIS_GREETER_TOKEN") :other (vis/getenv "VIS_OTHER") :state (vis/state-dir)})
+(ns vis-greeter.core (:require [vis :as vis]))
+(defn ^:vis/async greet [_] (future {:path (System/getenv "PATH") :hello (vis/setting :hello) :token (vis/getenv "VIS_GREETER_TOKEN") :other (vis/getenv "VIS_OTHER") :state (vis/state-dir)}))

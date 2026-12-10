@@ -1,1 +1,2 @@
-(ns vis-greeter.core (:require [vis :as vis])) (defn greet [_] {:root (vis/project-root) :files (vis/vc-files)} )
+(ns vis-greeter.core (:require [vis :as vis]))
+(defn ^:vis/async greet [_] (future {:root (vis/project-root) :files (vis/vc-files)}))

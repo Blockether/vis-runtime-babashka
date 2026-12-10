@@ -1,1 +1,2 @@
-(ns vis-greeter.core (:require [vis :as vis])) (defn greet [op] (case op   "speech" (mapv :phase (vis/speech-events "s"))   "transcribe" (mapv :phase (vis/transcription-events "t"))   "model" (vis/speech-model! {:engine "fixture engine" :prepare true})   "sample" (String. ^bytes (vis/voice-sample! "v/1" "fixture engine") "UTF-8")))
+(ns vis-greeter.core (:require [vis :as vis]))
+(defn ^:vis/async greet [op] (future (case op   "speech" (mapv :phase (vis/speech-events "s"))   "transcribe" (mapv :phase (vis/transcription-events "t"))   "model" (vis/speech-model! {:engine "fixture engine" :prepare true})   "sample" (String. ^bytes (vis/voice-sample! "v/1" "fixture engine") "UTF-8"))))

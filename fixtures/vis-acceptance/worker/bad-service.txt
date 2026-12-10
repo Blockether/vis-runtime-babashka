@@ -1,1 +1,2 @@
-(ns vis-greeter.core (:require [vis.internal.context :as context])) (defn greet [op] (context/call! (keyword op) (when (= op "log") ["info" "Hi"])))
+(ns vis-greeter.core (:require [vis.internal.context :as context]))
+(defn ^:vis/async greet [op] (future (context/call! (keyword op) (when (= op "log") ["info" "Hi"]))))

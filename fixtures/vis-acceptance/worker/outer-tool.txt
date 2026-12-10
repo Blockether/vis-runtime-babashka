@@ -1,1 +1,2 @@
-(ns vis-greeter.core (:require [vis :as vis])) (defn greet [name] (case name   "Ada" name   "recurse" (vis/call-tool! "greeter/greet" ["recurse"])   (str "Nested: " (vis/call-tool! name ["Ada"]))))
+(ns vis-greeter.core (:require [vis :as vis]))
+(defn ^:vis/async greet [name] (future (case name   "Ada" name   "recurse" (vis/call-tool! "greeter/greet" ["recurse"])   (str "Nested: " (vis/call-tool! name ["Ada"])))))

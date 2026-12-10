@@ -1,1 +1,2 @@
-(ns vis-greeter.core (:require [vis :as vis])) (defn greet [mode] (let [{:keys [status value]} (vis/ask! {:prompt "Enter text" :title "Test" :is-masked (not= mode "plain")})] (cond (= status :cancelled) "cancelled" (= mode "echo") value       (= mode "plain") value :else (str status "/" (count value)))))
+(ns vis-greeter.core (:require [vis :as vis]))
+(defn ^:vis/async greet [mode] (future (let [{:keys [status value]} (vis/ask! {:prompt "Enter text" :title "Test" :is-masked (not= mode "plain")})] (cond (= status :cancelled) "cancelled" (= mode "echo") value       (= mode "plain") value :else (str status "/" (count value))))))

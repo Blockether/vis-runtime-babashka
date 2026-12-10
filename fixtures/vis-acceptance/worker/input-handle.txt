@@ -1,1 +1,2 @@
-(ns vis-greeter.core (:require [vis :as vis])) (def current (atom nil)) (defn greet [op] (case op   ("open" "fixed")   (reset! current (vis/start-input! {:title "Question" :nodes [{:id "name" :type :plaintext}]                                     :is-cancellable (= op "open") :timeout-ms 0}))   "poll" (vis/poll-input! @current)   "cancel" (vis/cancel-input! @current)))
+(ns vis-greeter.core (:require [vis :as vis])) (def current (atom nil))
+(defn ^:vis/async greet [op] (future (case op   ("open" "fixed")   (reset! current (vis/start-input! {:title "Question" :nodes [{:id "name" :type :plaintext}]                                     :is-cancellable (= op "open") :timeout-ms 0}))   "poll" (vis/poll-input! @current)   "cancel" (vis/cancel-input! @current))))

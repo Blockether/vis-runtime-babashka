@@ -1,1 +1,2 @@
-(ns vis-greeter.core) (defn greet [name] (str "Hello, " name))
+(ns vis-greeter.core)
+(defn ^:vis/async greet [name] (future (str "Hello, " name)))

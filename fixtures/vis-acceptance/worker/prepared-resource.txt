@@ -1,1 +1,2 @@
-(ns vis-greeter.core (:require [extdep :as dep])) (defn greet [name] (str (dep/prefix) ", " name "!"))
+(ns vis-greeter.core (:require [extdep :as dep]))
+(defn ^:vis/async greet [name] (future (str (dep/prefix) ", " name "!")))

@@ -1,1 +1,2 @@
-(ns vis-greeter.core) (defn greet [_] 42)
+(ns vis-greeter.core)
+(defn ^:vis/async greet [_] (future 42))

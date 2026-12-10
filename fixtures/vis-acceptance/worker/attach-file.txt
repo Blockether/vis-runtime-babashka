@@ -1,1 +1,2 @@
-(ns vis-greeter.core (:require [vis :as vis])) (defn greet [file] [(vis/attach-file! file)  (vis/attach-bytes! (.getBytes "Bytes" "UTF-8") {:filename "bytes.txt"})])
+(ns vis-greeter.core (:require [vis :as vis]))
+(defn ^:vis/async greet [file] (future [(vis/attach-file! file)  (vis/attach-bytes! (.getBytes "Bytes" "UTF-8") {:filename "bytes.txt"})]))

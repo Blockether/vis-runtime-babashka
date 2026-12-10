@@ -1,1 +1,2 @@
-(ns vis-greeter.core (:require [vis :as vis])) (defn greet [key] (str (vis/host-env key) "/" (vis/getenv key)))
+(ns vis-greeter.core (:require [vis :as vis]))
+(defn ^:vis/async greet [key] (future (str (vis/host-env key) "/" (vis/getenv key))))
