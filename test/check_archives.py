@@ -35,10 +35,21 @@ FILES = {
 
 def check_descriptor():
     descriptor = json.loads((ROOT / FILES["vis-runtime.json"]).read_text())
+    assert descriptor["descriptor_version"] == 3
+    assert "protocol_version" not in descriptor
     assert descriptor["roles"] == ["extension", "session"]
     assert descriptor["protocols"] == {"session": 2, "extension": 1}
     assert descriptor["interpreter"] == {"token": "bb", "min_version": "1.12.214"}
     assert all(command[0] == "${bb}" for command in descriptor["commands"].values())
+    assert descriptor["commands"]["session"] == [
+        "${bb}",
+        "--config",
+        "${runtime_dir}/bb.edn",
+        "--classpath",
+        "${runtime_dir}",
+        "${runtime_dir}/session_peer.clj",
+        "${control_socket}",
+    ]
     windows = descriptor["platforms"]["windows-x64"]
     assert windows["unavailable"] == ["session"]
     assert "session" not in windows.get("commands", {})
@@ -52,6 +63,7 @@ def check_descriptor():
 def check(archive, files):
     with tarfile.open(archive, "r:gz") as package:
         names = package.getnames()
+        assert not {"bb", "bb.exe"}.intersection(Path(name).name for name in names), names
         assert sorted(names) == sorted(files), names
         assert all(member.isfile() for member in package.getmembers()), names
         for name, path in files.items():

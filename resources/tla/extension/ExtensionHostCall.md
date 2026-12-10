@@ -36,7 +36,7 @@ has neither field. A `value` field can contain null.
 The baseline also checks `DistinctWaitIds`. The `noReplyField` mutant removes
 the field check and breaks `RequireReplyField`. This models the old behavior:
 the extension accepted an ID-only reply as a null value. A socket test in
-`test/session_worker_test.clj` now checks both an ID-only reply and a reply with
+`test/extension_worker_test.clj` checks both an ID-only reply and a reply with
 an explicit null value.
 
 Run `bin/check-tla --only ExtensionHostCall`.

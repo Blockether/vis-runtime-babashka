@@ -1,7 +1,7 @@
 {
   "descriptor_version": 3,
   "id": "babashka",
-  "version": "1.12.237",
+  "version": "1.12.238",
   "display_name": "Babashka",
   "language": "clojure",
   "docs": {

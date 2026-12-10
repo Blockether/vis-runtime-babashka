@@ -79,7 +79,7 @@ jobs:
           [[ "$upstream" =~ ^[0-9a-f]{40}$ ]]
           schema="$RUNNER_TEMP/vis-schema"
           mkdir "$schema"
-          for name in common extension runtime-package runtime-protocol runtime-session-v2 view; do
+          for name in common extension runtime-package runtime-protocol runtime-session view; do
             curl --retry 3 -fsSL \
               "https://raw.githubusercontent.com/Blockether/vis/$upstream/contract/schema/$name.json" \
               -o "$schema/$name.json"
@@ -101,8 +101,7 @@ jobs:
               (schema["$id"], Resource.from_contents(schema)) for schema in schemas.values()
           )
           package = schemas["runtime-package"]
-          protocol = schemas["runtime-protocol"]
-          for schema in (package, protocol):
+          for schema in (package, schemas["runtime-protocol"], schemas["runtime-session"]):
               Draft202012Validator.check_schema(schema)
           def max_bytes(_validator, limit, value, _schema):
               if isinstance(value, str) and len(value.encode("utf-8")) > limit:

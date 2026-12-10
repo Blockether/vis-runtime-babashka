@@ -11,7 +11,7 @@ protocols.
   values, bind tools, interrupt without losing state. Supervision, tasks, shells,
   checkpoint policy, validation and views belong in the Vis gateway, once for all
   runtimes. Do not add them here.
-- No version names (v1, v2) in files, flags, docs or commits. One interface; a
+- Do not put protocol version tags in names, flags, docs or commits. One interface; a
   cutover replaces the old one in the same work.
 
 - Distribution starts at the executable `build-package [--archive] PLATFORM OUTPUT`
@@ -20,8 +20,7 @@ protocols.
   `release.lock` for CI; the descriptor states the minimum system version.
 - Change `vis-runtime.json` `version` if the package payload changes.
 - Write SDK functions in `src/vis.clj` and `src/vis/`. Do not generate SDK code.
-  The package keeps the namespace paths. Keep the compiled session worker in the
-  test fixtures only.
+  The package keeps the namespace paths.
 - TLA+ models of the guest side live in `resources/tla/`. `bin/check-tla` checks them;
   the package does not ship them. The Vis repository keeps the host-side models with
   abstract runtime slots. `resources/tla/host/` binds them to this runtime;

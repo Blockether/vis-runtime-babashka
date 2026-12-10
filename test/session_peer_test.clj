@@ -60,7 +60,7 @@
 
 (defn- record! [definition frame]
   (when-let [path (System/getenv "VIS_SESSION_TEST_FRAMES")]
-    (spit path (str (json/generate-string [(str "runtime-session-v2/" definition) frame]) "\n") :append true)))
+    (spit path (str (json/generate-string [(str "runtime-session/" definition) frame]) "\n") :append true)))
 
 (defn- send! [{:keys [socket]} frame]
   (record! (or (:op frame) (if (:error frame) "error_reply" "success_reply")) frame)

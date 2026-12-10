@@ -1,7 +1,7 @@
 # vis-runtime-babashka
 
 Run Babashka sessions and extensions in [Vis](https://github.com/Blockether/vis). This
-repository supplies the session and extension workers, an SDK, and a package tool.
+repository supplies the session peer, extension worker, SDK, and package tool.
 Install Babashka 1.12.214 or later on the host. Vis pins a commit of this repository and runs
 `build-package` to include the runtime in its distribution.
 
@@ -29,9 +29,6 @@ Session definitions live across blocks. A checkpoint keeps tagged data and
 reports names it cannot save. Functions are not replayed on restore. If an
 interrupt does not unwind the eval, Vis retires that process and uses the last
 committed checkpoint.
-
-The legacy `test/vis_smoke/run VIS_CHECKOUT RUNTIME_PACKAGE` fixture requires an
-old package and a Vis JVM checkout. The session tests below use a fake host.
 
 ## Write an extension
 
@@ -63,7 +60,7 @@ against `RUNTIME_UPSTREAM`.
 ## Layout
 
 - `vis-runtime.json` defines the runtime commands, roles, tool description, and prompts.
-- `src/` holds the worker code and the SDK. `build-package` keeps the namespace paths.
+- `src/` holds the runtime code and the SDK. `build-package` keeps the namespace paths.
 - `src/package_tool.clj` reads a JSON request from standard input and writes a JSON
   reply to standard output. `inspect` checks the entry file and function names
   without running the extension. `files` reads classpath paths from the
@@ -74,14 +71,14 @@ against `RUNTIME_UPSTREAM`.
   paths relative to the snapshot and artifacts. `classpath.json` is for legacy
   installs.
 - `src/extension_bindings.clj` binds extension handlers. `vis` and the `vis.ui`
-  namespaces supply the SDK for both workers and Clojure programs.
+  namespaces supply the SDK for extensions and Clojure programs.
 - When you update `UPSTREAM`, copy `schema/view.json` from the Vis contract at
   that commit to `src/vis/internal/view.json`. The builders read defaults and
   bounds from this file. The replay check verifies the copy.
 - `src/session_peer.clj` serves sessions. It uses `session_tools.clj` for generic
-  invokes and `session_state.clj` for bulk state. The old worker remains in source
-  for replay tests; the package does not ship it.
-- `test/` contains the fake host tests and old worker fixtures.
+  invokes and `session_state.clj` for bulk state. The gateway owns supervision,
+  shells, tasks, and checkpoint scheduling.
+- `test/` contains tests for the adapters, package tool, and SDK.
 
 ## License
 

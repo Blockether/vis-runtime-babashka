@@ -282,7 +282,7 @@
       (intern 'vis 'defs
               (fn [& [name]]
                 (let [excluded (keep (fn [[space member]] (when (= space (ns-name guest)) member)) @(:bindings peer))]
-                  (guest-eval/definitions guest (atom {}) excluded name))))
+                  (guest-eval/definitions guest excluded name))))
       (.start ^Thread writer)
       (.start ^Thread watchdog)
       (try (read-loop! peer in)

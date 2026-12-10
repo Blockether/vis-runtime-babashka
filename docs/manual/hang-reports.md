@@ -1,7 +1,7 @@
 # Babashka worker hang reports
 
-Vis records evidence when a Babashka worker does not answer. Find the report on the machine that
-runs the worker.
+Vis records these reports for sessions pinned to an older Babashka package that
+uses the worker protocol. For current packages, check the gateway logs instead.
 
 ## When to use
 
