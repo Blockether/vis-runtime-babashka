@@ -1,11 +1,9 @@
 (ns session-wire
-  "Private, bounded NDJSON transport. Socket IO never runs user code."
+  "Bounded control and bulk frames on the inherited pipes."
   (:require [cheshire.core :as json]
             [cheshire.factory :as factory])
-  (:import [java.io BufferedInputStream ByteArrayOutputStream OutputStream StringReader]
-           [java.net UnixDomainSocketAddress]
+  (:import [java.io BufferedInputStream ByteArrayOutputStream OutputStream PrintStream StringReader]
            [java.nio ByteBuffer]
-           [java.nio.channels Channels SocketChannel]
            [java.nio.charset StandardCharsets]
            [java.util.concurrent ArrayBlockingQueue Semaphore]))
 
@@ -37,12 +35,16 @@
   (factory/make-json-factory {:allow-unquoted-control-chars false :strict-duplicate-detection true
                               :max-input-token-count 100000 :max-input-nesting-depth depth :max-output-nesting-depth depth}))
 
-(defn parse! [json-factory ^String text]
+(defn parse-value! [json-factory ^String text]
   (binding [factory/*json-factory* json-factory]
     (let [[value :as items] (take 2 (json/parsed-seq (StringReader. text)))]
-      (when-not (and (= 1 (count items)) (map? value))
-        (fail! "invalid_frame" "Send one JSON object per line."))
+      (when-not (= 1 (count items)) (fail! "invalid_frame" "Send one JSON value."))
       value)))
+
+(defn parse! [json-factory ^String text]
+  (let [value (parse-value! json-factory text)]
+    (when-not (map? value) (fail! "invalid_frame" "Send one JSON object per line."))
+    value))
 
 (defn read-line!
   "Read at most limit encoded bytes including the required LF."
@@ -85,20 +87,45 @@
         (when newline? (.write ^java.io.Writer writer "\n"))))
     (.toByteArray raw)))
 
-(defn connect [path] (SocketChannel/open (UnixDomainSocketAddress/of path)))
+(def bulk-bytes 65536)
 
-(defn write! [^SocketChannel socket ^bytes raw]
-  (let [buf (ByteBuffer/wrap raw)]
-    (while (.hasRemaining buf) (.write socket buf))))
+(defn read-frame!
+  "Return a JSON byte array, a bulk pair, or nil at EOF."
+  [^BufferedInputStream in limit]
+  (.mark in 1)
+  (let [tag (.read in)]
+    (cond
+      (neg? tag) nil
+      (pos? tag) (do (.reset in) (read-line! in limit))
+      :else (let [header (.readNBytes in 12)]
+              (when-not (= 12 (alength header)) (fail! "invalid_frame" "Partial bulk header."))
+              (let [buffer (ByteBuffer/wrap header) id (.getLong buffer) n (.getInt buffer)]
+                (when-not (and (id? id) (<= 0 n bulk-bytes)) (fail! "invalid_frame" "Invalid bulk header."))
+                (let [raw (.readNBytes in n)]
+                  (when-not (= n (alength raw)) (fail! "invalid_frame" "Partial bulk payload."))
+                  [id raw]))))))
 
-(defn transport [socket]
-  {:socket socket :urgent (ArrayBlockingQueue. 256) :ordered (ArrayBlockingQueue. 2050)
+(defn transport [out]
+  {:out out :urgent (ArrayBlockingQueue. 256) :ordered (ArrayBlockingQueue. 2050)
+   :bulk (ArrayBlockingQueue. 1) :input (atom nil)
    :wake (Semaphore. 0) :queued-output (atom 0) :queued-control (atom 0) :queued-invokes (atom 0)
    :limits (atom ceilings) :json (atom (strict-factory 64)) :writing (atom nil)})
 
+(defn send-bulk! [{:keys [^Semaphore wake ^ArrayBlockingQueue bulk]} id ^bytes raw]
+  (let [length (alength raw)]
+    (loop [offset 0]
+      (let [n (min (- length offset) bulk-bytes)
+            buffer (doto (ByteBuffer/allocate (+ 13 n))
+                     (.put (byte 0)) (.putLong (long id)) (.putInt (int n)) (.put raw (int offset) (int n)))
+            written (promise)]
+        (.put bulk [(.array buffer) written])
+        (.release wake)
+        @written
+        (when (< (+ offset n) length) (recur (+ offset n)))))))
+
 (defn send!
   "Enqueue one encoded frame. The caller serializes producers. Output and new invokes can fail admission."
-  [{:keys [^SocketChannel socket ^Semaphore wake limits json queued-output queued-control queued-invokes]
+  [{:keys [^Semaphore wake limits json queued-output queued-control queued-invokes]
     :as peer} lane frame close?]
   (let [lossy? (contains? #{:output :invoke} lane)
         [used cap] (case lane
@@ -106,29 +133,27 @@
                      :invoke [queued-invokes (* 2 1024 1024)]
                      [queued-control (* 4 1024 1024)])
         ^ArrayBlockingQueue queue (if (contains? #{:urgent :invoke} lane) (:urgent peer) (:ordered peer))
-        fail! (fn [] (when-not lossy? (.close socket) (fail! "backlog_limit" "The reply queue is full.")))
+        fail! (fn [] (when-not lossy? (System/exit 1) (fail! "backlog_limit" "The reply queue is full.")))
         raw (try (encode! @json frame (min cap (get @limits "frame_bytes")) true)
                  (catch Exception e
-                   (when-not lossy? (.close socket) (throw e))))]
+                   (when-not lossy? (System/exit 1) (throw e))))]
     (when raw
       (let [n (alength ^bytes raw)]
         (if (and (<= (swap! used + n) cap) (.offer queue [raw used n close?]))
           (do (.release wake) true)
           (do (swap! used - n) (fail!)))))))
 
-(defn writer! [{:keys [^SocketChannel socket ^Semaphore wake ^ArrayBlockingQueue urgent
-                       ^ArrayBlockingQueue ordered writing]}]
+(defn writer! [{:keys [^PrintStream out ^Semaphore wake ^ArrayBlockingQueue urgent
+                       ^ArrayBlockingQueue ordered ^ArrayBlockingQueue bulk writing]}]
   (try (loop []
          (.acquire wake)
-         (let [[raw used n close?] (or (.poll urgent) (.poll ordered))]
+         (let [[raw used n close? :as frame] (or (.poll urgent) (.poll ordered))
+               [^bytes raw written] (if frame [raw nil] (.poll bulk))]
            (reset! writing (now-ms))
-           (write! socket raw)
+           (.write out raw 0 (alength raw))
+           (.flush out)
+           (when (.checkError out) (System/exit 1))
            (reset! writing nil)
-           (swap! used - n)
-           (if close?
-             ;; Finish sending before the reader closes the socket. Winsock
-             ;; can drop queued data when a peer closes the whole socket.
-             (.shutdownOutput socket)
-             (recur))))
-       (catch java.io.IOException _ (.close socket))
-       (catch InterruptedException _ (.close socket))))
+           (if frame (swap! used - n) (deliver written true))
+           (if close? (System/exit 0) (recur))))
+       (catch Throwable _ (System/exit 1))))

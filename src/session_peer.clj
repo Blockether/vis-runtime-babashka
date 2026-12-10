@@ -5,8 +5,7 @@
             [session-state :as state]
             [session-tools :as tools]
             [session-wire :as wire])
-  (:import [java.io BufferedInputStream BufferedReader OutputStream OutputStreamWriter StringReader]
-           [java.nio.channels Channels SocketChannel]
+  (:import [java.io BufferedInputStream BufferedReader ByteArrayInputStream OutputStream OutputStreamWriter StringReader]
            [java.nio.charset StandardCharsets]
            [java.util.concurrent ArrayBlockingQueue]))
 
@@ -84,21 +83,21 @@
           (assoc :display (wire/clip (binding [*print-level* 8 *print-length* 64] (pr-str value)) max-bytes))))
       (catch Exception _ {}))))
 
-(defn- source-text! [{:keys [limits] :as peer} {:strs [text blob] :as source}]
+(defn- source-text! [{:keys [limits]} {:strs [text] :as source} stream]
   (case (set (keys source))
     #{"text"} (do (check! (and (string? text) (<= (wire/size text) (get @limits "source_inline_bytes")))
                            "source_limit" "Inline source exceeds its byte limit.")
                    text)
-    #{"blob"} (wire/decode (state/read-blob! peer blob (get @limits "source_bytes")))
+    #{"blob"} (wire/decode (state/read-blob! stream))
     (wire/fail! "invalid_source" "Give inline text or a blob.")))
 
-(defn- eval-block! [{:keys [guest lock] :as peer} ticket {:strs [source name]}]
+(defn- eval-block! [{:keys [guest lock] :as peer} ticket {:strs [source name] :keys [input]}]
   (let [started (locking lock
                   (when-not @(:interrupted ticket)
                     (reset! (:running ticket) true)
                     true))]
     (when started
-      (let [src (source-text! peer source) at (atom nil)]
+      (let [src (source-text! peer source input) at (atom nil)]
         (with-open [^OutputStreamWriter out (output-writer peer ticket "stdout")
                     ^OutputStreamWriter err (output-writer peer ticket "stderr")]
           (binding [*ns* guest *file* (or name "<session>") *out* out *err* err
@@ -125,7 +124,7 @@
                                                                :last_seq seq :truncated truncated)}
                   (not reusable?)))))
 
-(defn- start-eval! [{:keys [lock active phase ^SocketChannel socket service-threads] :as peer} {:strs [id revision] :as frame}]
+(defn- start-eval! [{:keys [lock active phase service-threads] :as peer} {:strs [id revision] :as frame}]
   (let [holder (promise)
         result (promise)
         thread (wire/daemon "session-eval"
@@ -147,7 +146,7 @@
                                       report (if clean? @result
                                                  {:status "error" :fault (error peer "background_work" "Native background work outlived eval.")})]
                                   (locking lock (finish-eval! peer ticket report clean?)))
-                                (catch Throwable _ (.close socket))))]
+                                (catch Throwable _ (System/exit 1))))]
     (swap! phase assoc :evaluated true)
     (reset! active ticket)
     (deliver holder ticket)
@@ -161,18 +160,18 @@
           (when @(:running ticket) (.interrupt ^Thread (:thread ticket)))))
     (reply! peer id "already_done")))
 
-(defn- watch! [{:keys [^SocketChannel socket lock active writing] :as peer}]
-  (try (while (.isOpen socket)
+(defn- watch! [{:keys [lock active writing] :as peer}]
+  (try (while true
          (Thread/sleep 10)
          (let [now (wire/now-ms)]
            (when-let [started @writing]
-             (when (>= (- now started) write-ms) (.close socket)))
+             (when (>= (- now started) write-ms) (System/exit 1)))
            (locking lock
              (when-let [at (some-> @active :interrupted deref)]
                (when (>= (- now at) unwind-ms) (finish-eval! peer @active nil false))))))
-       (catch Throwable _ (.close socket))))
+       (catch Throwable _ (System/exit 1))))
 
-(defn- state-op! [{:keys [phase lock limits json ^SocketChannel socket] :as peer} id restore? run!]
+(defn- state-op! [{:keys [phase lock limits json] :as peer} id restore? run!]
   (swap! phase assoc :busy true)
   (.start ^Thread
           (wire/daemon "session-state"
@@ -185,7 +184,7 @@
                                  (swap! phase assoc :busy false :closing poisoned?)
                                  (when restore? (swap! phase assoc :restored true))
                                  (wire/send! peer :urgent (assoc result :id id) poisoned?)))
-                             (catch Throwable _ (.close socket))))))
+                             (catch Throwable _ (System/exit 1))))))
 
 (defn- hello! [{:keys [limits phase json] :as peer} {:strs [id protocol_version role features] offered "limits"}]
   (check! (and (= 2 protocol_version) (= "session" role)) "unsupported_protocol" "Use the session role with protocol version 2.")
@@ -195,7 +194,6 @@
                (<= (count features) 32) (every? #(and (string? %) (re-matches #"[a-z][a-z0-9_-]*" %)) features))
           "invalid_hello" "Invalid limits or features.")
   (let [selected (-> offered
-                     (update "state_bytes" min (* 32 1024 1024))
                      (update "frame_bytes" min (* 2 1024 1024) (get offered "inbound_work_bytes")))]
     (reply! peer id {:protocol_version 2 :role "session" :codec state/codec :features [] :limits selected})
     (reset! limits selected)
@@ -220,7 +218,7 @@
                                    (and (string? name) (<= 1 (wire/size name) 1024)))))
             "invalid_frame" "Unknown or malformed request.")))
 
-(defn- dispatch! [{:keys [phase active limits json] :as peer} {:strs [id op revision context tools] :as frame}]
+(defn- dispatch! [{:keys [phase active limits json] :as peer} {:strs [id op revision context tools] :keys [input] :as frame}]
   (let [{:keys [hello configured busy evaluated restored closing]} @phase]
     (check! (if hello (not= op "hello") (= op "hello")) "invalid_frame" "Hello must be the first request.")
     (when-not closing
@@ -241,58 +239,71 @@
                                    "invalid_interrupt" "Give a target eval and reason.")
                           (interrupt! peer frame))
           "capture" (do (check! configured "not_configured" "Configure the peer before capture.")
-                        (state-op! peer id false #(state/capture! peer (get frame "sink"))))
+                        (state-op! peer id false #(state/capture! peer id (get frame "sink"))))
           "restore" (do (check! (and configured (not evaluated) (not restored))
                                  "invalid_state" "Restore only once into a fresh configured peer.")
                         (state-op! peer id true #(do (check! (= state/codec (get frame "codec")) "unsupported_codec" "Unsupported checkpoint codec.")
-                                                     (state/restore! peer (get frame "source")) {})))
+                                                     (state/restore! peer input) {})))
           "shutdown" (do (swap! phase assoc :closing true)
                          (wire/send! peer :urgent {:id id :value {}} true)))
         (catch clojure.lang.ExceptionInfo e
           (let [{:keys [code message]} (exception-fault peer "invalid_request" e)]
             (fault! peer id code message)))))))
 
-(defn- read-loop! [{:keys [lock phase limits json] :as peer} in]
+(defn- request-input! [{:keys [limits] :as peer} {:strs [id op source] :as frame}]
+  (if-let [[ref limit] (case op
+                        "eval" (when-let [blob (get source "blob")] [blob "source_bytes"])
+                        "restore" [source "state_bytes"]
+                        nil)]
+    (assoc frame :input (state/open-input! peer id ref (get @limits limit)))
+    frame))
+
+(defn- read-loop! [{:keys [lock phase limits json input] :as peer} in]
   (loop [last-id 0]
-    (when-let [raw (wire/read-line! in (get @limits "frame_bytes"))]
-      (let [{:strs [id op] :as frame} (wire/parse! @json (wire/decode raw))]
-        (check! (wire/id? id) "invalid_frame" "Give a positive JS-safe ID.")
-        (if (string? op)
-          (do (check! (> id last-id) "invalid_frame" "Request IDs must increase.")
-              (validate-request! op frame)
-              (locking lock (dispatch! peer frame))
-              (recur id))
-          (do (locking lock
-                (check! (:hello @phase) "invalid_frame" "Hello must be the first request.")
-                (tools/reverse-reply! peer frame))
-              (recur last-id)))))))
+    (if-let [raw (wire/read-frame! in (get @limits "frame_bytes"))]
+      (if (vector? raw)
+        (do (when-let [stream (state/route-chunk! peer raw)]
+              (locking lock (tools/finish-reply! peer stream)))
+            (recur last-id))
+        (let [{:strs [id op] :as frame} (wire/parse! @json (wire/decode raw))]
+          (check! (wire/id? id) "invalid_frame" "Give a positive JS-safe ID.")
+          (if (string? op)
+            (do (check! (> id last-id) "invalid_frame" "Request IDs must increase.")
+                (validate-request! op frame)
+                (locking lock (dispatch! peer (request-input! peer frame)))
+                (recur id))
+            (do (locking lock
+                  (check! (:hello @phase) "invalid_frame" "Hello must be the first request.")
+                  (if (contains? frame "value_blob")
+                    (tools/open-reply! peer frame)
+                    (tools/reverse-reply! peer frame)))
+                (recur last-id)))))
+      (when @input (wire/fail! "invalid_frame" "Bulk stream is missing its end marker.")))))
 
-(defn- serve! [path]
-  (with-open [socket (wire/connect path)
-              in (BufferedInputStream. (Channels/newInputStream socket))]
-    (let [guest (create-ns 'vis.session)
-          peer (assoc (wire/transport socket) :path path :guest guest :lock (Object.)
-                      :active (atom nil) :phase (atom {}) :bindings (atom #{})
-                      :spaces (atom #{'vis 'vis.session})
-                      :pending (atom {}) :reverse-id (atom 0))
-          writer (wire/daemon "session-write" #(wire/writer! peer))
-          watchdog (wire/daemon "session-watch" #(watch! peer))]
-      (binding [*ns* guest] (refer 'clojure.core))
-      (create-ns 'vis)
-      (intern 'vis 'gather tools/gather)
-      (intern 'vis 'cancel tools/cancel-handle)
-      (intern 'vis 'session {})
-      (intern 'vis 'roots {})
-      (intern 'vis 'defs
-              (fn [& [name]]
-                (let [excluded (keep (fn [[space member]] (when (= space (ns-name guest)) member)) @(:bindings peer))]
-                  (guest-eval/definitions guest excluded name))))
-      (.start ^Thread writer)
-      (.start ^Thread watchdog)
-      (try (read-loop! (assoc peer :service-threads [writer watchdog]) in)
-           (catch java.io.IOException e (when (.isOpen socket) (throw e)))
-           (finally (.close socket)
-                    (.interrupt ^Thread writer)
-                    (.interrupt ^Thread watchdog))))))
+(defn- serve! []
+  (let [in (BufferedInputStream. System/in)
+        out System/out
+        guest (create-ns 'vis.session)
+        peer (assoc (wire/transport out) :guest guest :lock (Object.)
+                    :active (atom nil) :phase (atom {}) :bindings (atom #{})
+                    :spaces (atom #{'vis 'vis.session})
+                    :pending (atom {}) :reverse-id (atom 0))
+        writer (wire/daemon "session-write" #(wire/writer! peer))
+        watchdog (wire/daemon "session-watch" #(watch! peer))]
+    (System/setIn (ByteArrayInputStream. (byte-array 0)))
+    (System/setOut System/err)
+    (binding [*ns* guest] (refer 'clojure.core))
+    (create-ns 'vis)
+    (intern 'vis 'gather tools/gather)
+    (intern 'vis 'cancel tools/cancel-handle)
+    (intern 'vis 'session {})
+    (intern 'vis 'roots {})
+    (intern 'vis 'defs
+            (fn [& [name]]
+              (let [excluded (keep (fn [[space member]] (when (= space (ns-name guest)) member)) @(:bindings peer))]
+                (guest-eval/definitions guest excluded name))))
+    (.start ^Thread writer)
+    (.start ^Thread watchdog)
+    (read-loop! (assoc peer :service-threads [writer watchdog]) in)))
 
-(serve! (first *command-line-args*))
+(serve!)

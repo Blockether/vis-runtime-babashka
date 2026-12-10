@@ -2,14 +2,11 @@
   (:require [babashka.fs :as fs]
             [babashka.process :as process]
             [cheshire.core :as json]
-            [clojure.java.io :as io]
             [clojure.string :as str]
             [lazytest.core :refer [defdescribe expect it]])
-  (:import [java.io BufferedReader InputStream]
+  (:import [java.io BufferedInputStream ByteArrayOutputStream OutputStream]
            [java.lang ProcessHandle]
-           [java.net StandardProtocolFamily UnixDomainSocketAddress]
            [java.nio ByteBuffer]
-           [java.nio.channels Channels ServerSocketChannel SocketChannel]
            [java.nio.charset StandardCharsets]
            [java.security MessageDigest]))
 
@@ -21,7 +18,7 @@
    :pending_output_bytes 2097152 :inbound_work_bytes 33554432})
 
 (def codec {:id "vis-babashka-data" :version 1})
-(def token (apply str (repeat 64 "a")))
+(def chunk-bytes 65536)
 
 (defn- awaited! [task]
   (try (let [value (deref task 2500 ::timeout)]
@@ -30,47 +27,55 @@
        (finally (future-cancel task))))
 
 (defn- with-peer [test!]
-  (let [dir (fs/create-temp-dir (cond-> {:prefix "vis-bb-peer-"}
-                                 (not (fs/windows?)) (assoc :dir "/tmp")))
-        path (str (fs/path dir "s"))
+  (let [dir (fs/create-temp-dir {:prefix "vis-bb-peer-"})
         package (System/getenv "VIS_BB_TEST_PACKAGE")
         root (str (fs/absolutize (or package "src")))
         exe (-> (ProcessHandle/current) .info .command (.orElse nil) fs/absolutize str)
         argv (if package
                (let [descriptor (json/parse-string-strict (slurp (fs/file root "vis-runtime.json")) true)]
-                 (mapv #(-> % (str/replace "${bb}" exe) (str/replace "${runtime_dir}" root)
-                            (str/replace "${control_socket}" path))
+                 (mapv #(-> % (str/replace "${bb}" exe) (str/replace "${runtime_dir}" root))
                        (get-in descriptor [:commands :session])))
-               [exe "--config" (str root "/bb.edn") "--classpath" root (str root "/session_peer.clj") path])]
-    (try (with-open [server (ServerSocketChannel/open StandardProtocolFamily/UNIX)]
-           (.bind server (UnixDomainSocketAddress/of path))
-           (let [worker (process/process argv
-                                         {:dir (str dir) :out :string :err :string})]
-             (try (with-open [socket (awaited! (future (.accept server)))
-                              in (io/reader (Channels/newInputStream socket) :encoding "UTF-8")]
-                    (test! {:socket socket :in in :server server}))
-                  (catch Throwable e
-                    (when-let [exit (deref worker 50 nil)] (println (:err exit)))
-                    (throw e))
-                  (finally
-                    (process/destroy-tree worker)
-                    @worker))))
+               [exe "--config" (str root "/bb.edn") "--classpath" root (str root "/session_peer.clj")])]
+    (try (let [worker (process/process argv {:dir (str dir) :err :string})]
+           (try (with-open [in (BufferedInputStream. (:out worker)) out (:in worker)]
+                  (test! {:out out :in in}))
+                (catch Throwable e
+                  (when-let [exit (deref worker 50 nil)] (println (:err exit)))
+                  (throw e))
+                (finally (process/destroy-tree worker) @worker)))
          (finally (fs/delete-tree dir)))))
 
-(defn- send-raw! [^SocketChannel socket ^bytes raw]
-  (let [buffer (ByteBuffer/wrap raw)]
-    (while (.hasRemaining buffer) (.write socket buffer))))
+(defn- send-raw! [^OutputStream out ^bytes raw]
+  (.write out raw 0 (alength raw))
+  (.flush out))
 
 (defn- record! [definition frame]
   (when-let [path (System/getenv "VIS_SESSION_TEST_FRAMES")]
     (spit path (str (json/generate-string [(str "runtime-session/" definition) frame]) "\n") :append true)))
 
-(defn- send! [{:keys [socket]} frame]
-  (record! (or (:op frame) (if (:error frame) "error_reply" "success_reply")) frame)
-  (send-raw! socket (.getBytes (str (json/generate-string frame) "\n") StandardCharsets/UTF_8)))
+(defn- send! [{:keys [out]} frame]
+  (record! (or (:op frame) (cond (:error frame) "error_reply" (:value_blob frame) "invoke_blob_reply" :else "success_reply")) frame)
+  (send-raw! out (.getBytes (str (json/generate-string frame) "\n") StandardCharsets/UTF_8)))
 
-(defn- receive! [{:keys [^BufferedReader in]}]
-  (when-let [line (awaited! (future (.readLine in)))]
+(defn- read-raw! [^BufferedInputStream in]
+  (let [first (.read in)]
+    (cond
+      (neg? first) nil
+      (zero? first) (let [h (ByteBuffer/wrap (.readNBytes in 12)) id (.getLong h) n (.getInt h)]
+                      (expect (<= 0 n chunk-bytes))
+                      (let [raw (.readNBytes in n)]
+                        (expect (= n (alength raw)))
+                        [id raw]))
+      :else (let [raw (ByteArrayOutputStream.)]
+              (.write raw first)
+              (loop []
+                (let [b (.read in)]
+                  (cond (= b 10) (.toString raw "UTF-8")
+                        (neg? b) (throw (ex-info "Incomplete control frame." {}))
+                        :else (do (.write raw b) (recur)))))))))
+
+(defn- receive! [{:keys [in]}]
+  (when-let [line (awaited! (future (read-raw! in)))]
     (let [{:keys [op event error value] :as frame} (json/parse-string-strict line true)]
       (record! (or op event (cond error "error_reply"
                                   (:status value) "eval_reply"
@@ -105,13 +110,23 @@
 (defn- digest [^bytes raw]
   (apply str (map #(format "%02x" (bit-and % 255)) (.digest (MessageDigest/getInstance "SHA-256") raw))))
 
-(defn- bulk! [{:keys [^ServerSocketChannel server]} f]
-  (awaited!
-    (future
-      (with-open [socket (.accept server)
-                  in (Channels/newInputStream socket)]
-        (expect (= (str token "\n") (String. (.readNBytes ^InputStream in 65) StandardCharsets/UTF_8)))
-        (f socket in)))))
+(defn- write-bulk! [{:keys [out]} id ^bytes raw]
+  (let [length (alength raw)]
+    (loop [offset 0]
+      (let [n (min chunk-bytes (- length offset))
+            b (doto (ByteBuffer/allocate (+ 13 n))
+                (.put (byte 0)) (.putLong (long id)) (.putInt (int n)) (.put raw (int offset) (int n)))]
+        (send-raw! out (.array b))
+        (when (pos? n) (recur (+ offset n)))))))
+
+(defn- read-bulk! [{:keys [in]} ident]
+  (let [result (ByteArrayOutputStream.)]
+    (loop []
+      (let [[id ^bytes data] (awaited! (future (read-raw! in))) n (alength data)]
+        (expect (= ident id))
+        (if (zero? n)
+          (.toByteArray result)
+          (do (.write result data 0 n) (recur)))))))
 
 (defdescribe session-platform
   (it "advertises the Windows session role"
@@ -121,6 +136,17 @@
         (expect (not-any? #{"session"} (get-in descriptor [:platforms :windows-x64 :unavailable]))))))
 
 (defdescribe session-peer
+  (it "keeps both raw Java output and guest output off the protocol pipe"
+      (with-peer
+        (fn [host]
+          (hello! host)
+          (configure! host)
+          (eval! host 3 "(.println System/out \"not a frame\") (println \"guest\") nil")
+          (expect (= "guest\n" (:text (receive! host))))
+          (expect (= "ok" (get-in (receive! host) [:value :status])))
+          (expect (= {:id 4 :value {}} (exchange! host {:id 4 :op "shutdown"})))
+          (expect (nil? (receive! host))))))
+
   (it "does not count the joined eval thread as background work"
       (with-peer
         (fn [host]
@@ -139,6 +165,22 @@
           (Thread/sleep 100)
           (expect (= {:id 3 :value {}} (receive! host)))
           (expect (nil? (receive! host))))))
+
+  (it "streams large tool arguments and results over the same pipes"
+      (with-peer
+        (fn [host]
+          (hello! host)
+          (configure! host)
+          (eval! host 3 "(count @(demo/echo (apply str (repeat 70000 \"x\"))))")
+          (let [{:keys [id args_blob]} (receive! host)]
+            (expect (some? args_blob))
+            (let [raw (read-bulk! host id)
+                  result (.getBytes (json/generate-string (apply str (repeat 70000 "y"))) StandardCharsets/UTF_8)]
+              (expect (= args_blob {:bytes (alength ^bytes raw) :sha256 (digest raw)}))
+              (expect (= 70000 (count (get (json/parse-string (String. ^bytes raw StandardCharsets/UTF_8)) "word"))))
+              (send! host {:id id :value_blob {:bytes (alength result) :sha256 (digest result)}})
+              (write-bulk! host id result)
+              (expect (= 70000 (get-in (receive! host) [:value :value]))))))))
 
   (it "installs tools, runs eager calls in parallel, and fences both output streams"
       (with-peer
@@ -220,8 +262,8 @@
                     (configure! host)
                     (eval! host 3 "(def saved {:key #{1/3 3N}}) (defn not-data [] :omit) nil")
                     (expect (= "ok" (get-in (receive! host) [:value :status])))
-                    (send! host {:id 4 :op "capture" :sink {:token token :max_bytes 4096}})
-                    (let [raw (bulk! host (fn [_ ^InputStream in] (.readAllBytes in)))]
+                    (send! host {:id 4 :op "capture" :sink {:max_bytes 4096}})
+                    (let [raw (read-bulk! host 4)]
                       (expect (= ["not-data"] (mapv :name (get-in (receive! host) [:value :omissions]))))
                       raw)))]
         (with-peer
@@ -229,8 +271,8 @@
             (hello! host)
             (configure! host)
             (send! host {:id 3 :op "restore" :codec codec
-                         :source {:token token :bytes (alength ^bytes raw) :sha256 (digest raw)}})
-            (bulk! host (fn [^SocketChannel socket _] (send-raw! socket raw) (.shutdownOutput socket)))
+                         :source {:bytes (alength ^bytes raw) :sha256 (digest raw)}})
+            (write-bulk! host 3 raw)
             (expect (= {:id 3 :value {}} (receive! host)))
             (eval! host 4 "[(= saved {:key #{1/3 3N}}) (nil? (ns-resolve *ns* 'not-data))]")
             (expect (= [true true] (get-in (receive! host) [:value :value])))))))
@@ -279,23 +321,36 @@
             (expect (= "eval_error" (:code fault)))
             (expect (= 21 (get-in fault [:span :start])))))))
 
-  (it "verifies blob digest and exact EOF before eval or restore"
+  (it "refuses an oversize chunk from its header alone"
+      (let [path (System/getenv "VIS_SESSION_PIPE_FIXTURE")
+            hex (if path (:oversize_header_hex (json/parse-string (slurp path) true))
+                    "00000000000000000400010001")
+            header (byte-array (map #(unchecked-byte (Integer/parseInt % 16)) (re-seq #".." hex)))]
+        (with-peer
+          (fn [host]
+            (hello! host)
+            (configure! host)
+            (send! host {:id 4 :op "restore" :codec codec
+                         :source {:bytes 70000 :sha256 (digest (byte-array 70000))}})
+            (send-raw! (:out host) header)
+            (expect (nil? (receive! host)))))))
+
+  (it "verifies blob digest and exact size before eval or restore"
       (with-peer
         (fn [host]
           (hello! host)
           (configure! host)
           (let [raw (.getBytes "(+ 4 5)" StandardCharsets/UTF_8)
-                source {:token token :bytes (alength raw) :sha256 (digest raw)}
-                write (fn [^SocketChannel socket _] (send-raw! socket raw) (.shutdownOutput socket))]
+                source {:bytes (alength raw) :sha256 (digest raw)}]
             (send! host {:id 3 :op "eval" :revision 1 :source {:blob source}})
-            (bulk! host write)
+            (write-bulk! host 3 raw)
             (expect (= 9 (get-in (receive! host) [:value :value]))))))
       (with-peer
         (fn [host]
           (hello! host)
           (configure! host)
-          (send! host {:id 3 :op "restore" :codec codec :source {:token token :bytes 3 :sha256 (digest (byte-array 3))}})
-          (bulk! host (fn [^SocketChannel socket _] (send-raw! socket (byte-array 4)) (.shutdownOutput socket)))
+          (send! host {:id 3 :op "restore" :codec codec :source {:bytes 3 :sha256 (digest (byte-array 3))}})
+          (write-bulk! host 3 (byte-array 2))
           (expect (= "invalid_blob" (get-in (receive! host) [:error :code])))
           (expect (nil? (receive! host))))))
 
@@ -303,5 +358,5 @@
       (with-peer
         (fn [host]
           (hello! host)
-          (send-raw! (:socket host) (.getBytes "{\"id\":2,\"id\":3,\"op\":\"shutdown\"}\n" StandardCharsets/UTF_8))
+          (send-raw! (:out host) (.getBytes "{\"id\":2,\"id\":3,\"op\":\"shutdown\"}\n" StandardCharsets/UTF_8))
           (expect (nil? (receive! host)))))))

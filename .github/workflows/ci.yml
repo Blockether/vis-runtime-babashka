@@ -62,6 +62,12 @@ jobs:
           test ! -e "$package/bb" && test ! -e "$package/bb.exe"
           export VIS_BB_TEST_PACKAGE="$package"
           export VIS_SESSION_TEST_FRAMES="$RUNNER_TEMP/session-frames.jsonl"
+          upstream="$(cat RUNTIME_UPSTREAM)"
+          [[ "$upstream" =~ ^[0-9a-f]{40}$ ]]
+          export VIS_SESSION_PIPE_FIXTURE="$RUNNER_TEMP/session-pipe.json"
+          curl --retry 3 -fsSL \
+            "https://raw.githubusercontent.com/Blockether/vis/$upstream/contract/fixtures/runtime-session/pipe.json" \
+            -o "$VIS_SESSION_PIPE_FIXTURE"
           export VIS_UI_TEST_VIEW="$RUNNER_TEMP/session-view.json"
           bb --config bb-test.edn test
       - name: Replay the pinned SDK exchanges

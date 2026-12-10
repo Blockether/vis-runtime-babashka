@@ -1,7 +1,7 @@
 {
   "descriptor_version": 3,
   "id": "babashka",
-  "version": "1.12.241",
+  "version": "1.12.242",
   "display_name": "Babashka",
   "language": "clojure",
   "docs": {
@@ -55,8 +55,7 @@
       "${runtime_dir}/bb.edn",
       "--classpath",
       "${runtime_dir}",
-      "${runtime_dir}/session_peer.clj",
-      "${control_socket}"
+      "${runtime_dir}/session_peer.clj"
     ]
   },
   "sandbox": {

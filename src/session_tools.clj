@@ -1,6 +1,7 @@
 (ns session-tools
   "Named, revision-checked tool stubs over a single eager invoke lane."
   (:require [clojure.string :as str]
+            [session-state :as state]
             [session-wire :as wire])
   (:import [clojure.lang IDeref]
            [java.util.concurrent ArrayBlockingQueue]))
@@ -76,7 +77,9 @@
 (defn- invoke! [{:keys [lock active limits json] :as peer} revision tool args]
   (let [limit (get @limits "args_bytes")
         args (json-value args limit)
-        _ (wire/encode! @json args limit false)
+        raw (wire/encode! @json args limit false)
+        bulk? (> (alength ^bytes raw) (min wire/bulk-bytes (- (get @limits "frame_bytes") 512)))
+        fields (if bulk? {:args_blob {:bytes (alength ^bytes raw) :sha256 (state/sha256 raw)}} {:args args})
         result (promise)
         ticket *ticket*
         call (locking lock
@@ -88,10 +91,19 @@
                  (wire/fail! "pending_limit" "Deref or cancel earlier calls first."))
                (when (> (swap! (:invokes ticket) inc) (get @limits "invokes_per_eval"))
                  (wire/fail! "invoke_limit" "Too many calls in this eval."))
-               (let [id (reverse! peer {:op "invoke" :eval (:id ticket) :revision revision :tool tool :args args}
+               (let [id (reverse! peer (merge {:op "invoke" :eval (:id ticket) :revision revision :tool tool} fields)
                                   {:kind :invoke :result result :ticket ticket})]
                  (swap! (:calls ticket) assoc id result)
+                 (when bulk? (reset! (:running ticket) false))
                  id))]
+    (when bulk?
+      ;; Do not interrupt a producer halfway through a stream. The reader can
+      ;; ack an interrupt, and the watchdog still bounds a stalled peer.
+      (wire/send-bulk! peer call raw)
+      (wire/send-bulk! peer call (byte-array 0))
+      (locking lock
+        (reset! (:running ticket) true)
+        (when @(:interrupted ticket) (throw (InterruptedException.)))))
     (with-meta (reify IDeref (deref [_] (take! peer ticket call result)))
       {::cancel #(cancel! peer ticket call result) ::ticket ticket ::result result})))
 
@@ -134,6 +146,18 @@
     (when result
       (deliver result frame)
       (wake! ticket))))
+
+(defn open-reply! [{:keys [pending limits input] :as peer} {:strs [id value_blob] :as frame}]
+  (when-not (and (= #{"id" "value_blob"} (set (keys frame)))
+                 (= :invoke (:kind (get @pending id)))
+                 (pos-int? (get value_blob "bytes")))
+    (wire/fail! "invalid_frame" "Only a pending invoke may open a result stream."))
+  (state/open-input! peer id value_blob (get @limits "tool_result_bytes"))
+  (swap! input assoc :reply id))
+
+(defn finish-reply! [{:keys [json] :as peer} {:keys [reply] :as stream}]
+  (when reply
+    (reverse-reply! peer {"id" reply "value" (wire/parse-value! @json (wire/decode (state/read-blob! stream)))})))
 
 (defn- named [known m]
   (reduce-kv (fn [out k v]
