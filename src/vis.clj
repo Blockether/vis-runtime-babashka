@@ -6,7 +6,6 @@
             [vis.internal.http :as http]
             [vis.ui]
             [vis.ui.app]
-            [vis.ui.board]
             [vis.ui.canvas]
             [vis.ui.diff]
             [vis.ui.limit]

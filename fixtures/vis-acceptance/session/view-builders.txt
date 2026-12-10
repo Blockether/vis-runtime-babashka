@@ -6,14 +6,13 @@
                                         @(vis.ui/media "media" "https://example.test/a.mp3" "Audio" {:kind :audio})
                                         (vis.ui/canvas "canvas" [(vis.ui.canvas/shape "shape" "Start")
                                                                     (vis.ui.canvas/note "note" "Note" {:after (vis.ui.canvas/edge "shape")})])
-                                        (vis.ui/board "board" [(vis.ui.board/column "todo" "To do")]
-                                          {:issues [(vis.ui.board/issue "issue" "First" "todo")]})
+                                        (vis.ui/avatar "avatar" "Ada Lovelace")
                                         (vis.ui/toggle "choice" [(vis.ui.toggle/option "a" "A") (vis.ui.toggle/option "b" "B")])
                                         (vis.ui/scene "scene" 50 50)))
                                 state @(vis.ui/state app)]
-                            (assert (= ["grid" "media" "canvas" "board" "toggle" "scene"]
+                            (assert (= ["grid" "media" "canvas" "avatar" "toggle" "scene"]
                                        (mapv #(get % "type") (get-in state ["view" "nodes"]))))
                             (assert (= 200 (vis.ui.limit/bound :diff :threads)))
-                            (assert (= ["vis.ui.board/issue"] (mapv :name @(vis/apropos "^vis.ui.board/issue$"))))
+                            (assert (= ["vis.ui/avatar"] (mapv :name @(vis/apropos "^vis.ui/avatar$"))))
                             @(vis.ui/close app)
                             (println :builders-ok))

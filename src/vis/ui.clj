@@ -6,12 +6,14 @@
             [vis.internal.view-schema :as schema]))
 
 (defn node
-  "Build a node from its contract type, ID and options."
+  "Build a node from its contract type, ID and options. Node options include :when, :bind and :hint."
   ([type id] (node type id {}))
   ([type id opts] (assoc (schema/options opts) :type (name type) :id (str id))))
 
 (defn- component [type id opts fields]
-  (node type id (schema/without-nils (merge (schema/options opts) fields))))
+  (let [opts (schema/options opts)
+        values (schema/without-nils (merge opts fields))]
+    (node type id (cond-> values (contains? opts :when) (assoc :when (:when opts))))))
 
 (defn- defaults [type & fields]
   (apply schema/known-fields (schema/component-fields type) fields))
@@ -19,13 +21,17 @@
 (defn- input [type id opts]
   (assoc (dissoc (schema/options opts) :id) :type (name type) :name (str id)))
 
+(defn- options-and-nodes [nodes]
+  (let [node (first nodes)]
+    (if (and (map? node) (not (or (:type node) (get node "type"))))
+      [(schema/options node) (rest nodes)]
+      [{} nodes])))
+
 (defn app
-  "Build an app. Give a title, an optional options map, and its body nodes. Header nodes need IDs."
+  "Build an app from a title, optional opts, and body nodes.
+  Use :state for local state. Header nodes need IDs."
   [title & nodes]
-  (let [first-node (first nodes)
-        [opts nodes] (if (and (map? first-node) (not (or (:type first-node) (get first-node "type"))))
-                       [(schema/options first-node) (rest nodes)]
-                       [{} nodes])
+  (let [[opts nodes] (options-and-nodes nodes)
         header (when-some [nodes (:header opts)]
                  (mapv (fn [node]
                          (let [{:keys [id name] :as node} (schema/options node)
@@ -40,22 +46,18 @@
                     [:description :key :settings-name])
       header (assoc :header (mapv :id header)))))
 
+(defn avatar
+  "Show initials for a name. Use :tone or :size in opts."
+  ([id text] (avatar id text nil))
+  ([id text opts] (component :avatar id opts {:text (str text)})))
+
 (defn badge
   "Show short labels. Each badge has an ID, a label, and an optional tone."
   ([id badges] (badge id badges nil))
   ([id badges opts] (component :badge id opts {:badges (some-> badges vec)})))
 
-(defn board
-  "Show issues in columns. Set :issues, :people or :epics in opts."
-  ([id columns] (board id columns nil))
-  ([id columns opts]
-   (let [opts (merge {:issues []} (schema/options opts))
-         opts (reduce (fn [m field] (cond-> m (some? (get m field)) (update field vec)))
-                      opts [:issues :people :epics])]
-     (component :board id opts {:columns (some-> columns vec)}))))
-
 (defn button
-  "Add a button. It sends an activate event when a person presses it."
+  "Add a button. On press, run local :on actions before sending the activate event."
   ([id label] (button id label nil))
   ([id label opts] (component :button id (merge (defaults :button :is-disabled) (schema/options opts))
                               {:label (str label)})))
@@ -105,7 +107,7 @@
   ([id opts] (input :datetime id opts)))
 
 (defn dialog
-  "Show children in a dialog when :is-open is true."
+  "Show children in a dialog when :is-open is true. Set :side for a drawer."
   ([id title children] (dialog id title children nil))
   ([id title children opts]
    (component :dialog id (merge (defaults :dialog :is-open) (schema/options opts))
@@ -120,6 +122,12 @@
   "Show a horizontal rule."
   ([id] (divider id nil))
   ([id opts] (component :divider id opts nil)))
+
+(defn each
+  "Repeat children for each item in an expression's list. Give an item key path, optional opts, then children."
+  [id items key & children]
+  (let [[opts children] (options-and-nodes children)]
+    (assoc (component :each id opts {:key key :children (vec children)}) :items items)))
 
 (defn flex
   "Lay out children in a row or column."
@@ -227,14 +235,20 @@
      (component :scene id opts {:width width :height height :objects (vec objects) :meshes (vec meshes)}))))
 
 (defn section
-  "Group children under a label."
+  "Group children under a label. Give an options map before the children to set node options."
   [id title & children]
-  (component :section id nil {:label (str title) :children (some-> children vec)}))
+  (let [[opts children] (options-and-nodes children)]
+    (component :section id opts {:label (str title) :children (vec children)})))
 
 (defn select
-  "Add a field with one or more options."
+  "Add a field with one or more options. Set :display to radio for visible choices."
   ([id choices] (select id choices nil))
   ([id choices opts] (input :select id (assoc (schema/options opts) :options (some-> choices vec)))))
+
+(defn skeleton
+  "Show a loading placeholder. Set :lines or use the block :variant."
+  ([id] (skeleton id nil))
+  ([id opts] (component :skeleton id (merge {:lines 3 :variant "text"} (schema/options opts)) nil)))
 
 (defn slider
   "Add a slider. Set :min, :max and :step to change its range."
@@ -245,11 +259,6 @@
   "Show a work indicator. Only live views animate it."
   ([id] (spinner id nil))
   ([id opts] (component :spinner id (merge (defaults :spinner :is-active :text :variant) (schema/options opts)) nil)))
-
-(defn stat
-  "Show counters. Give each counter an ID, label and value text."
-  ([id stats] (stat id stats nil))
-  ([id stats opts] (component :stat id opts {:stats (some-> stats vec)})))
 
 (defn status
   "Show one status line. Add :tone, :detail or :label in opts."
@@ -265,6 +274,12 @@
   "Show a table with columns, and optional :rows or :groups."
   ([id columns] (table id columns nil))
   ([id columns opts] (component :table id opts {:columns (some-> columns vec)})))
+
+(defn tabs
+  "Show one child at a time. Give optional opts before the children. Use :state for the active tab path."
+  [id & children]
+  (let [[opts children] (options-and-nodes children)]
+    (component :tabs id opts {:children (vec children)})))
 
 (defn tally
   "Show labelled counts as shares of one bar."

@@ -4,7 +4,9 @@
             [clojure.string :as str]
             [lazytest.core :refer [defdescribe expect it]]
             [vis]
-            [vis.internal.context :as context])
+            [vis.internal.context :as context]
+            [vis.internal.wire :as wire]
+            [vis.ui :as ui])
   (:import [java.io ByteArrayInputStream]
            [java.nio.charset StandardCharsets]
            [java.util Arrays Base64]))
@@ -26,8 +28,11 @@
 
 (defn- cases []
   (for [[route exchanges] (sort-by key @exchange-groups)
-        [i exchange] (map-indexed vector exchanges)]
-    (assoc exchange :case (str route " #" (inc (long i))) :route route)))
+        [i exchange] (map-indexed vector exchanges)
+        :let [request (get exchange "request")
+              [path query] (str/split (get request "path") #"\?" 2)]]
+    (assoc exchange :case (str route " #" (inc (long i))) :route route
+           "request" (cond-> (assoc request "path" path) query (assoc "query" query)))))
 
 (defn- from-base64 ^bytes [^String value]
   (.decode (Base64/getDecoder) value))
@@ -138,6 +143,40 @@
                       "content" (.encodeToString (Base64/getEncoder) (body-bytes reply-body))})}]
           (check-response! label recorded (vis/gateway-request! method path opts)))
         (expect (= 1 @calls) label)))))
+
+(defdescribe live-view-builders
+  (it "builds the shared client logic declaration"
+      (let [fixture (get (contract "fixtures/live-logic.json") "view")
+            read-state (fn [path] {"$state" path})
+            text (fn [& parts] {"$text" (vec parts)})
+            button (fn [id label & [opts]] (ui/button id label (assoc opts :action "activate")))
+            nodes [(button "toggle-done" "Show done"
+                           {:on [{"$toggle" "/show_done"}]
+                            :bind {:label {"$if" [(read-state "/show_done") "Hide done" "Show done"]}}
+                            :hint "Done rows"})
+                   (button "open-drawer" "Details" {:on [{"$set" ["/open" true]}]})
+                   (ui/tabs "tabs" {:state "/tab" :default "list"}
+                            (ui/section "list" "List"
+                                        (ui/paragraph "count" "-" {:bind {:text (text {"$count" (read-state "/rows")} " rows")}})
+                                        (ui/each "rows" (read-state "/rows") "/id" {:empty "No rows"}
+                                                 (ui/paragraph "name" "-"
+                                                               {:when {"$or" [(read-state "/show_done") {"$not" {"$item" "/done"}}]}
+                                                                :bind {:text (text {"$index" true} ". " {"$item" "/name"})}})))
+                            (ui/section "people" "People"
+                                        (ui/avatar "ada" "Ada Lovelace" {:tone :ok})
+                                        (ui/skeleton "loading" {:lines 2})))
+                   (ui/dialog "drawer" "Details"
+                              [(ui/paragraph "drawer-text" "Inside")
+                               (button "close-drawer" "Close" {:on [{"$set" ["/open" false]}]})]
+                              {:side :right :bind {:is-open (read-state "/open")}})
+                   (ui/select "pick" [{:value "x" :label "X"} {:value "y" :label "Y"}]
+                              {:label "Pick" :display :radio})]
+            actual (apply ui/app "Live logic" {:state (get fixture "state")} nodes)
+            expected (-> fixture
+                         (assoc "placement" "attachment")
+                         (assoc-in ["nodes" 2 "children" 1 "children" 1 "variant"] "text")
+                         (update-in ["nodes" 4] dissoc "id"))]
+        (expect (= expected (wire/value actual))))))
 
 (defdescribe sdk-contract
   (it "uses the pinned version and only published SDK route templates"

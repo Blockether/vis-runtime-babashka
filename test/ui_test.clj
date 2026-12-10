@@ -5,7 +5,6 @@
             [vis.internal.context :as context]
             [vis.ui :as ui]
             [vis.ui.app]
-            [vis.ui.board]
             [vis.ui.canvas :as canvas]
             [vis.ui.diff]
             [vis.ui.limit]
@@ -35,12 +34,11 @@
           (spit path (json/generate-string node) :encoding "UTF-8")))))
 
 (def ^:private expected-builders
-  '{vis.ui #{app badge board button canvas card chart checkbox code collapsible compare datetime
-             dialog diff divider flex grid heading image link listing media menu multiline node otp
-             output paragraph password picture plaintext progress scene section select slider
-             spinner stat status steps table tally thread timeline toggle}
+  '{vis.ui #{app avatar badge button canvas card chart checkbox code collapsible compare datetime
+             dialog diff divider each flex grid heading image link listing media menu multiline node otp
+             output paragraph password picture plaintext progress scene section select skeleton slider
+             spinner status steps table tabs tally thread timeline toggle}
     vis.ui.app #{shortcut}
-    vis.ui.board #{column epic issue person}
     vis.ui.canvas #{card edge frame note picture shape text}
     vis.ui.diff #{preview}
     vis.ui.limit #{bound fit}
@@ -102,6 +100,23 @@
                        (vis.ui/scene "world" 80 40)
                        (vis.ui/scene "world" 80 40 {:objects '({:id "ball"}) :meshes nil})]))))
 
+
+(defdescribe live-view-options
+  (it "keeps section options apart from its children"
+      (let [child (ui/paragraph "p" "Text" {:bind {:text {"$state" "/name"}}})]
+        (expect (= {:id "s" :type "section" :label "Section" :when false :hint "Hide"
+                    :children [child]}
+                   (ui/section "s" "Section" {:when false :hint "Hide"} child)))))
+  (it "keeps a null each expression"
+      (expect (= {:id "rows" :type "each" :items nil :key "/id" :children []}
+                 (ui/each "rows" nil "/id")))))
+
+(defdescribe skeleton-options
+  (it "uses default lines and variant and keeps an explicit null condition"
+      (expect (= {:id "loading" :type "skeleton" :lines 3 :variant "text"}
+                 (ui/skeleton "loading")))
+      (expect (= {:id "loading" :type "skeleton" :lines 2 :variant :block :when nil}
+                 (ui/skeleton "loading" {:lines 2 :variant :block :when nil})))))
 
 (defdescribe canvas-arrow-contract
   (it "uses the shared arrow fields and typed errors"
