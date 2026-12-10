@@ -7,6 +7,13 @@ protocol.
 
 ## Invariants
 
+- The runtime is the language only: run a block, keep the session state, show
+  values, bind tools, interrupt without losing state. Supervision, tasks, shells,
+  checkpoint policy, validation and views belong in the Vis gateway, once for all
+  runtimes. Do not add them here.
+- No version names (v1, v2) in files, flags, docs or commits. One interface; a
+  cutover replaces the old one in the same work.
+
 - Distribution starts at the executable `build-package [--archive] PLATFORM OUTPUT`
   in the repository root. One package serves extensions and sessions. Windows
   supports extensions only.
