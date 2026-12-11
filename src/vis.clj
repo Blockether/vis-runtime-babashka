@@ -22,8 +22,6 @@
 
 (def ^:dynamic ^:no-doc *definitions* nil)
 
-(def ^:dynamic ^:no-doc *typed-handles* false)
-
 (def ^:dynamic session nil)
 
 (def ^:dynamic roots {})
@@ -45,7 +43,6 @@
 (defn- encode
   [value]
   (cond (bytes? value) {"__vis_bytes__" (.encodeToString (Base64/getEncoder) ^bytes value)}
-        (and *typed-handles* (::handle (meta value)) (not (contains? value "__vis_shell_task__"))) {"__vis_handle__" (::handle (meta value))}
         (map? value) (into {}
                            (map (fn [[k v]]
                                   [(if (keyword? k) (name k) k) (encode v)]))
@@ -60,9 +57,6 @@
 
 (defn- decode-bytes ^bytes [^String data]
   (.decode (Base64/getDecoder) data))
-
-(defn- task-handle [value id]
-  (with-meta value {:vis/task true ::handle {"kind" "task" "id" id}}))
 
 (defn- decode
   [value]
@@ -98,11 +92,6 @@
                                            (doseq [row tools]
                                              (bind-tool! row))
                                            (decode (get value "value")))
-        (contains? value "__vis_host_task__") (let [row (get value "__vis_host_task__")]
-                                               (task-handle row (get row "id")))
-        (contains? value "__vis_subagent_tasks__") (mapv #(task-handle % (get % "id"))
-                                                          (get value "__vis_subagent_tasks__"))
-        (contains? value "__vis_shell_task__") (task-handle value (get-in value ["__vis_shell_task__" "id"]))
         :else (update-vals value decode)))
 
 (defn- send-request
