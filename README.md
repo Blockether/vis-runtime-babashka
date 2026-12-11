@@ -16,9 +16,11 @@ mkdir -p target
 ./build-package --archive linux-x64 target/package-linux-x64.tar.gz
 ```
 
-Replace `linux-x64` with your platform: `linux-arm64`, `macos-arm64`, or
-`windows-x64`. Vis does not support Intel Macs. The output directory must not
-exist. The package contains source and metadata, not the Babashka executable.
+Replace `linux-x64` with your platform: `linux-arm64`, `macos-arm64`,
+`windows-x64`, or `windows-arm64`. Babashka has no Windows Arm build, so
+`windows-arm64` runs the x64 `bb.exe` under emulation. Vis does not support
+Intel Macs. The output directory must not exist. The package contains source
+and metadata, not the Babashka executable.
 
 ## Run sessions
 

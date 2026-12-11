@@ -17,7 +17,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        os: [ubuntu-latest, macos-latest, windows-latest, windows-11-arm]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -29,6 +29,7 @@ jobs:
             Linux-ARM64) platform=linux-arm64 ;;
             macOS-ARM64) platform=macos-arm64 ;;
             Windows-X64) platform=windows-x64 ;;
+            Windows-ARM64) platform=windows-arm64 ;;
             *) echo "Unsupported runner: $RUNNER_OS-$RUNNER_ARCH" >&2; exit 1 ;;
           esac
           # Install the pinned system interpreter for the tests, not in the package.
