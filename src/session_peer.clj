@@ -299,7 +299,7 @@
     (create-ns 'vis)
     (intern 'vis 'gather tools/gather)
     (intern 'vis 'cancel tools/cancel-handle)
-    (intern 'vis 'session {})
+    (intern 'vis 'context {})
     (intern 'vis 'roots {})
     (intern 'vis 'defs
             (fn [& [name]]

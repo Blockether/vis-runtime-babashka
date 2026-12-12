@@ -2,6 +2,7 @@
   "Named, revision-checked tool stubs over a single eager invoke lane."
   (:require [clojure.string :as str]
             [session-state :as state]
+            [vis.internal.session-process :as processes]
             [session-wire :as wire])
   (:import [clojure.lang IDeref]
            [java.util.concurrent ArrayBlockingQueue]))
@@ -215,14 +216,40 @@
                  (= (count params) (count (set (map #(get % "name") params))))
                  (or (not (contains? tool "doc")) (string? doc)))
     (wire/fail! "invalid_tool" "Invalid tool declaration."))
-  (let [primary (target guest path)]
-    ;; Keep the familiar vis/name alias for session services, without loading the SDK.
-    (cond-> [[primary tool]]
-      (and (= 2 (count path)) (= "session" (first path))) (conj [['vis (second primary)] tool]))))
+  (cond
+    (shell-services id) []
+    (str/starts-with? id "session.")
+    (let [member (subs id 8)
+          public (get {"app_open" ["app" "open"] "app_operation" ["app" "operation"]
+                       "task_wait" ["task" "wait"] "task_operation" ["task" "operation"]
+                       "view_media" ["view" "media"]} member [(str/replace member "_" "-")])]
+      [[(target guest public) tool]])
+    :else [[(target guest path) tool]]))
+
+(defn- service-args [id params args facts]
+  (case id
+    "session.grep" (if (string? (first args))
+                     (normalize params (list (assoc (or (second args) {}) :query (first args))))
+                     (normalize params args))
+    ("session.doc" "session.apropos") (normalize params (cons facts args))
+    (normalize params args)))
+
+(defn- service-result [v]
+  (if-let [error (get v "__vis_file_error__")]
+    (wire/fail! (get error "kind") (get error "message"))
+    (or (get-in v ["__vis_page__" "text"]) (when (get v "__vis_display__") (get v "value")) v)))
 
 (defn configure!
   [{:keys [guest bindings spaces has-shell] :as peer} revision new-context tools]
-  (let [rows (mapcat #(tool-rows guest %) tools)
+  (let [shell? (every? (set (map #(get % "id") tools)) shell-services)
+        rows (concat (mapcat #(tool-rows guest %) tools)
+                     (when shell?
+                       (for [[suffix f] processes/shell-api]
+                         [(target guest (into [processes/shell-name] suffix)) {:fn f}])))
+        docs (into {} (for [[[space member] tool] rows]
+                        [(if (= space (ns-name guest)) (str member) (str space "/" member))
+                         (str/replace (get tool "doc" "") "[secret:" "[secret ")]))
+        facts {"names" (vec (keys docs)) "docs" docs}
         targets (map first rows)
         roots (or (get-in new-context ["access" "filesystem_roots"])
                   (get new-context "filesystem_roots"))
@@ -238,12 +265,16 @@
           (wire/fail! "binding_collision" (str "A binding already exists at " space "/" member ".")))))
     (doseq [[space member :as key] @bindings :when (not (some #{key} targets))]
       (when-let [space-ns (find-ns space)] (ns-unmap space-ns member)))
-    (doseq [[[space member] {:strs [id doc params]}] rows]
+    (doseq [[[space member] {:strs [id doc params] :as tool}] rows]
       (let [space-ns (or (find-ns space) (create-ns space))
-            v (intern space-ns member (fn [& args] (invoke! peer revision id (normalize params args))))]
+            v (intern space-ns member
+                      (or (:fn tool)
+                          (if (str/starts-with? id "session.")
+                            (fn [& args] (service-result @(invoke! peer revision id (service-args id params args facts))))
+                            (fn [& args] (invoke! peer revision id (normalize params args))))))]
         (when doc (alter-meta! v assoc :doc doc))
         (swap! spaces conj space)))
     (reset! bindings (set targets))
-    (reset! has-shell (every? (set (map #(get % "id") tools)) shell-services))
-    (intern 'vis 'session new-context)
+    (reset! has-shell shell?)
+    (intern 'vis 'context new-context)
     (intern 'vis 'roots root-paths)))

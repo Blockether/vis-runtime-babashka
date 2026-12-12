@@ -202,7 +202,7 @@
             (doseq [{:keys [id args]} (reverse invokes)] (send! host {:id id :value (:word args)})))
           (expect (= {:status "ok" :reusable true :last_seq 2 :truncated false :value ["a" "b"]}
                      (dissoc (:value (receive! host)) :display)))
-          (eval! host 4 "[saved (get vis/session \"cwd\")]")
+          (eval! host 4 "[saved (get vis/context \"cwd\")]")
           (expect (= [7 "/test"] (get-in (receive! host) [:value :value])))
           (expect (= {:id 5 :value {}} (exchange! host {:id 5 :op "shutdown"})))
           (expect (nil? (receive! host))))))
@@ -300,10 +300,10 @@
           (eval! host 3 "(def old demo/echo) nil")
           (expect (= "ok" (get-in (receive! host) [:value :status])))
           (let [configure {:id 4 :op "configure" :revision 2 :context {"cwd" "/new"}}
-                collision (assoc echo-tool :id "x" :path ["vis" "session"])]
+                collision (assoc echo-tool :id "x" :path ["vis" "context"])]
             (expect (= "binding_collision"
                        (get-in (exchange! host (assoc configure :tools [collision])) [:error :code])))
-            (eval! host 5 "(get vis/session \"cwd\")")
+            (eval! host 5 "(get vis/context \"cwd\")")
             (expect (= "/test" (get-in (receive! host) [:value :value])))
             (expect (= {} (:value (exchange! host (assoc configure :id 6 :tools [echo-tool]))))))
           (send! host {:id 7 :op "eval" :revision 2 :source {:text "(old \"stale\")"}})
@@ -393,9 +393,7 @@
             (eval! host (+ 3 i) (pr-str (list 'select-keys source [:exit :out :err])))
             (let [handle {:id "owned" :token "secret"}
                   start (shell-reply! host "shell" (assoc handle :snapshot {:status "running" :pid 431}))]
-              (expect (= (if (str/starts-with? (System/getProperty "os.name") "Windows")
-                           "& 'test-command' 'argument with spaces'" "'test-command' 'argument with spaces'")
-                         (get-in start [:options :command])))
+              (expect (= ["test-command" "argument with spaces"] (get-in start [:options :argv])))
               (expect (= [handle] (:handles (shell-reply! host "shell_wait"
                                                {:finished [{:snapshot {:status "exited" :pid 431 :exit 7
                                                                        :stdout "partial" :stdout_omitted_chars 8
@@ -441,7 +439,8 @@
                                                 {:id id :token id :snapshot {:status "running" :pid pid}})))
                 a (start "first" 431)
                 b (start "second" 432)]
-            (expect (not= (:id a) (:id b)))
+            (expect (= ["test-command"] (:argv a) (:argv b)))
+            (expect (not (or (:id a) (:id b))))
             (expect (= {:cwd "some-dir" :env {:TEST "yes"} :stdin {:base64 "bnVsbA=="}}
                        (select-keys a [:cwd :env :stdin])))
             (expect (= {:handle {:id "second" :token "second"} :operation "cancel" :options {}}
@@ -475,3 +474,16 @@
             (let [reply (receive! host)]
               (expect (= "error" (get-in reply [:value :status])))
               (expect (= "shell_disabled" (get-in reply [:value :fault :code])))))))))
+
+(defdescribe public-shell
+  (it "binds the platform shell without a public session namespace"
+    (with-peer
+      (fn [host]
+        (hello! host)
+        (configure-shell! host 2 1 shell-tools)
+        (let [verb (if (str/starts-with? (System/getProperty "os.name") "Windows") "powershell" "bash")]
+          (eval! host 3 (str "(do (assert (nil? (resolve 'session/shell))) (def p (" verb " \"long\")) (:out @p))"))
+          (expect (= "long" (get-in (shell-reply! host "shell" {:id "t1" :token "owned" :snapshot {:status "running"}}) [:options :command])))
+          (expect (= 10 (:timeout (shell-reply! host "shell_wait" {:done [] :pending [0] :finished []}))))
+          (shell-reply! host "shell_wait" {:done [0] :pending [] :finished [{:snapshot {:status "done" :exit 0 :out "hello"}}]})
+          (expect (= "hello" (get-in (receive! host) [:value :value]))))))))

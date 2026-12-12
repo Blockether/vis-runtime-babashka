@@ -1,7 +1,7 @@
 {
   "descriptor_version": 3,
   "id": "babashka",
-  "version": "1.12.246",
+  "version": "1.12.247",
   "display_name": "Babashka",
   "language": "clojure",
   "docs": {
@@ -88,11 +88,11 @@
       "format_version": 1
     },
     "presentation": {
-      "context_intro": "Read-only snapshot of `vis/session`:"
+      "context_intro": "Read-only snapshot of `vis/context`:"
     },
     "prompts": {
       "core": "`bb` runs Clojure in a sandbox. Print with `println`. Definitions stay across blocks. Checkpoints keep data, not functions.\n",
-      "capabilities": "Call the tools shown for this session. A call starts at once and returns a handle. Use `@handle` for its result, `(vis/gather a b)` for independent calls in argument order, or `(vis/cancel handle)` to stop waiting without undoing host work. Deref, gather, or cancel each call before the block ends. Pass named arguments in a final keyword map. `vis/session` contains the session context.\n{{#shell_on}}Run commands with `{{shell}}`. `babashka.process/process`, `shell`, `sh`, and `clojure.java.shell/sh` run as Vis shell tasks.{{/shell_on}}{{^shell_on}}The shell tool is off. These process functions throw: `babashka.process/process`, `shell`, `sh`, and `clojure.java.shell/sh`.{{/shell_on}} Do not use Java `ProcessBuilder` or `Runtime.exec`: the shell setting does not control Java process APIs.\n"
+      "capabilities": "Use (show path), (grep query), (read-session id) directly. An extension call starts at once and returns a handle. Use `@handle` for its result, `(vis/gather a b)` for independent calls in argument order, or `(vis/cancel handle)` to stop waiting without undoing host work. Deref, gather, or cancel each call before the block ends. Pass named arguments in a final keyword map. `vis/context` contains the session context.\n{{#shell_on}}Use (def p ({{shell}} command {:wait 0})), ({{shell}}/wait [p] {:timeout 30}) and @p. The default wait is 10 seconds. Use {{shell}}/logs, {{shell}}/send and {{shell}}/cancel. `babashka.process/process`, `shell`, `sh`, and `clojure.java.shell/sh` run as Vis shell tasks.{{/shell_on}}{{^shell_on}}The shell tool is off. These process functions throw: `babashka.process/process`, `shell`, `sh`, and `clojure.java.shell/sh`.{{/shell_on}} Do not use Java `ProcessBuilder` or `Runtime.exec`: the shell setting does not control Java process APIs.\n"
     }
   },
   "protocols": {

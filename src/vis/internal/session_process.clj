@@ -17,7 +17,10 @@
 
 (defn- host [name args]
   (require-shell!)
-  (*call* (str "session." name) args))
+  (let [value (*call* (str "session." name) args)]
+    (if-let [error (get value "__vis_file_error__")]
+      (throw (ex-info (get error "message") {:code (get error "kind")}))
+      value)))
 
 (defn- operation [handle op options]
   (host "shell_operation" {:handle handle :operation op :options options}))
@@ -95,16 +98,12 @@
 
 (def ^:private windows? (str/starts-with? (System/getProperty "os.name") "Windows"))
 
-(defn- quote-word [word]
-  (str "'" (if windows?
-             (str/replace (str word) #"['‘’‚‛]" #(str % %))
-             (str/replace (str word) "'" "'\"'\"'")) "'"))
+(def shell-name (if windows? "powershell" "bash"))
 
-(defn- command [cmd]
+(defn- argv [cmd]
   (let [words (if (string? cmd) (process/tokenize cmd) cmd)]
     (when-not (seq words) (throw (ex-info "Give a command to run." {:code "invalid_args"})))
-    (str (when windows? "& ")
-         (str/join " " (map quote-word words)))))
+    (mapv str words)))
 
 (defn- input-option [input encoding]
   (let [text (cond
@@ -149,7 +148,7 @@
         {:keys [dir env extra-env in in-enc out err out-file err-file pre-start-fn exit-fn]} opts
         pipe? (nil? in)
         env (into {} (map (fn [[k v]] [(if (keyword? k) (name k) (str k)) (str v)])) (merge env extra-env))
-        options (cond-> {:command (command cmd) :id (str "process-" (random-uuid))}
+        options (cond-> {:argv (argv cmd)}
                   dir (assoc :cwd (str dir))
                   (seq env) (assoc :env env)
                   pipe? (assoc :is_stdin_open true)
@@ -216,3 +215,67 @@
                  #'process/destroy destroy #'process/destroy-tree destroy #'process/pb unsupported
                  #'process/start unsupported #'process/pipeline unsupported #'process/exec unsupported}]
     (alter-var-root v (constantly f))))
+
+(defn- duration! [seconds]
+  (when-not (or (nil? seconds)
+                (and (number? seconds) (Double/isFinite (double seconds)) (not (neg? seconds))))
+    (throw (ex-info "Wait must be nonnegative and finite, or nil." {:code "invalid_args"}))))
+
+(defn- task-of [job]
+  (or (::task (meta job))
+      (throw (ex-info "Expected a shell task." {:code "invalid_args"}))))
+
+(defn- pending? [job] (live? @(:snapshot (task-of job))))
+
+(defn- wait-jobs
+  ([jobs] (wait-jobs jobs {}))
+  ([jobs {:keys [timeout mode] :or {mode :first}}]
+   (duration! timeout)
+   (when-not (and (<= 1 (count jobs) 64) (#{:first :all} mode))
+     (throw (ex-info "Use :first or :all with 1 to 64 tasks." {:code "invalid_args"})))
+   (let [start (System/nanoTime)
+         result #(hash-map :done (filterv (complement pending?) jobs) :pending (filterv pending? jobs))]
+     (loop [left timeout]
+       (let [{:keys [done pending] :as current} (result)]
+         (if (or (empty? pending) (and (= mode :first) (seq done)))
+           current
+           (let [step (min 600 (or left 600))
+                 tasks (mapv task-of pending)
+                 reply (host "shell_wait" {:handles (mapv :handle tasks) :timeout step})
+                 remaining (when timeout (- timeout (/ (- (System/nanoTime) start) 1e9)))]
+             (doseq [[i row] (map vector (get reply "done") (get reply "finished"))]
+               (reset! (:snapshot (tasks i)) (get row "snapshot")))
+             (if (and remaining (or (not (pos? remaining))
+                                    (and (= step left) (empty? (get reply "done")))))
+               (result)
+               (recur remaining)))))))))
+
+(defn- start-job
+  ([command] (start-job command {}))
+  ([command {:keys [wait tty stdin-open] :or {wait 10} :as opts}]
+   (duration! wait)
+   (let [options (cond-> (assoc (dissoc opts :wait :tty :stdin-open) :command command)
+                   tty (assoc :is_tty true)
+                   stdin-open (assoc :is_stdin_open true))
+         {id "id" token "token" snapshot "snapshot"} (host "shell" {:options options})
+         task {:handle {:id id :token token} :snapshot (atom snapshot)}
+         job (with-meta
+               (reify clojure.lang.IDeref
+                 (deref [_]
+                   (let [s (wait! task)]
+                     {:pid (get s "pid") :exit (or (get s "exit") -9)
+                      :out (get s "stdout" (get s "out" "")) :err (get s "stderr" "")})))
+               {::task task})]
+     (when (not= 0 wait) (wait-jobs [job] {:timeout wait}))
+     job)))
+
+(def shell-api
+  {[] start-job
+   ["wait"] wait-jobs
+   ["logs"] (fn [job & [stream]]
+              (operation (:handle (task-of job)) "logs"
+                         {:stream (name (or stream :out)) :offset 0 :max_pages 1000000}))
+   ["send"] (fn [job text & [opts]]
+              (operation (:handle (task-of job)) "send"
+                         {:text text :is_enter false :is_last (boolean (:eof opts))}))
+   ["cancel"] (fn [job] (operation (:handle (task-of job)) "cancel" {}))})

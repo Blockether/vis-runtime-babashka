@@ -29,12 +29,21 @@ Existing sessions keep the runtime they started with.
 
 ## Call tools
 
-A bound tool starts a request and returns a handle. Use `@(vis/show path)` to read
-its reply. Use `(vis/gather (vis/show a) (vis/show b))` for independent requests.
-Gather returns replies in argument order. Deref a call before starting another
-that needs its result or effects. Deref, gather, or cancel each call before the
-block ends. `(vis/cancel handle)` drops the local reply; it does not undo work on
-the host.
+Call session tools directly with `(show path)`, `(grep query)` or `(read-session id)`.
+Use `vis/context` for session facts. Extension calls return handles. Use
+`@handle`, `(vis/gather a b)` or `(vis/cancel handle)` before the block ends.
+
+```clojure
+(def build (bash "cargo build" {:wait 0}))
+(bash/wait [build] {:timeout 30})
+(println (:exit @build))
+```
+
+On Windows use `powershell` and `powershell/wait`. The default wait is 10 seconds.
+Use `:wait nil` to wait for exit. A wait timeout leaves the command running.
+Read output with `(bash/logs build)` or stop it with `(bash/cancel build)`.
+For a terminal use `{:tty true :wait 0}` and `(bash/send build text)`.
+The gateway also runs `babashka.process` and `clojure.java.shell/sh` with literal arguments.
 
 ## Use the standalone command for native builds
 
