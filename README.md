@@ -27,10 +27,12 @@ and metadata, not the Babashka executable.
 The package runs extensions and sessions on all listed platforms. Old pins keep
 their session worker and checkpoint codec.
 
-Session definitions live across blocks. A checkpoint keeps tagged data and
-reports names it cannot save. Functions are not replayed on restore. If an
-interrupt does not unwind the eval, Vis retires that process and uses the last
-committed checkpoint.
+Session definitions live across blocks. A checkpoint keeps tagged data plus the
+source of requires, imports and definitions, and reports the names it cannot
+save. Restore runs only those inert forms again, in order, and never a side
+effect. A definition whose value is missing is skipped. If an interrupt does not
+unwind the eval, Vis retires that process and uses the last committed
+checkpoint.
 
 ## Write an extension
 

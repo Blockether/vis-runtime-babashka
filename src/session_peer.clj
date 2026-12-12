@@ -103,7 +103,20 @@
     #{"blob"} (wire/decode (state/read-blob! stream))
     (wire/fail! "invalid_source" "Give inline text or a blob.")))
 
-(defn- eval-block! [{:keys [guest lock] :as peer} ticket {:strs [source name] :keys [input]}]
+(defn- keep-definition!
+  "Keep the last source of each definition, in the order it was first written."
+  [definitions {:keys [name source] :as entry}]
+  (swap! definitions
+         (fn [entries]
+           (if-let [at (first (keep-indexed (fn [i e] (when (if name (= name (:name e))
+                                                               (= source (:source e)))
+                                                      i))
+                                            entries))]
+             (assoc entries at entry)
+             (conj entries entry))))
+  nil)
+
+(defn- eval-block! [{:keys [guest lock definitions] :as peer} ticket {:strs [source name] :keys [input]}]
   (let [started (locking lock
                   (when-not @(:interrupted ticket)
                     (reset! (:running ticket) true)
@@ -117,7 +130,13 @@
                     guest-eval/*at* at tools/*ticket* ticket
                     processes/*call* (tools/shell-invoker peer (:revision ticket))]
             (try
-              (let [value (guest-eval/read-block guest src #(let [v (eval %)] (.flush out) (.flush err) v))]
+              (let [value (guest-eval/read-block
+                            guest src
+                            #(let [v (eval %)]
+                               (.flush out) (.flush err)
+                               (when-let [entry (guest-eval/definition % guest-eval/*form-text*)]
+                                 (keep-definition! definitions entry))
+                               v))]
                 (assoc (render peer value) :status "ok"))
               (catch Throwable e {:status "error" :fault (eval-fault peer src @at e)}))))))))
 
@@ -299,6 +318,7 @@
         guest (create-ns 'vis.session)
         peer (assoc (wire/transport out) :guest guest :lock (Object.)
                     :active (atom nil) :phase (atom {}) :bindings (atom #{}) :has-shell (atom false)
+                    :definitions (atom [])
                     :spaces (atom #{'vis 'vis.session})
                     :pending (atom {}) :reverse-id (atom 0))
         writer (wire/daemon "session-write" #(wire/writer! peer))

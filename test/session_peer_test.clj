@@ -17,7 +17,7 @@
    :output_bytes 8388608 :output_events 2048 :output_event_bytes 16384
    :pending_output_bytes 2097152 :inbound_work_bytes 33554432})
 
-(def codec {:id "vis-babashka-data" :version 1})
+(def codec {:id "vis-babashka-data" :version 2})
 (def chunk-bytes 65536)
 
 (defn- awaited! [task]
@@ -260,11 +260,11 @@
                   (fn [host]
                     (hello! host)
                     (configure! host)
-                    (eval! host 3 "(def saved {:key #{1/3 3N}}) (defn not-data [] :omit) nil")
+                    (eval! host 3 "(def saved {:key #{1/3 3N}}) (defn step [x] (str x)) nil")
                     (expect (= "ok" (get-in (receive! host) [:value :status])))
                     (send! host {:id 4 :op "capture" :sink {:max_bytes 4096}})
                     (let [raw (read-bulk! host 4)]
-                      (expect (= ["not-data"] (mapv :name (get-in (receive! host) [:value :omissions]))))
+                      (expect (= [] (get-in (receive! host) [:value :omissions])))
                       raw)))]
         (with-peer
           (fn [host]
@@ -274,8 +274,57 @@
                          :source {:bytes (alength ^bytes raw) :sha256 (digest raw)}})
             (write-bulk! host 3 raw)
             (expect (= {:id 3 :value {}} (receive! host)))
-            (eval! host 4 "[(= saved {:key #{1/3 3N}}) (nil? (ns-resolve *ns* 'not-data))]")
-            (expect (= [true true] (get-in (receive! host) [:value :value])))))))
+            (eval! host 4 "[(= saved {:key #{1/3 3N}}) (step :kept)]")
+            (expect (= [true ":kept"] (get-in (receive! host) [:value :value])))))))
+
+  (it "keeps a require and a helper across a checkpoint and replays no side effect"
+      (let [probe (str (fs/create-temp-file {:prefix "vis-bb-probe-"}))
+            source (str "(require '[clojure.string :as str]) "
+                        "(defn shout [s] (str/upper-case s)) "
+                        "(def launched (do (spit \"" probe "\" \"one\" :append true) :ready)) nil")
+            raw (with-peer
+                  (fn [host]
+                    (hello! host)
+                    (configure! host)
+                    (eval! host 3 source)
+                    (expect (= "ok" (get-in (receive! host) [:value :status])))
+                    (expect (= "one" (slurp probe)))
+                    (send! host {:id 4 :op "capture" :sink {:max_bytes 65536}})
+                    (let [raw (read-bulk! host 4)]
+                      (expect (= [] (get-in (receive! host) [:value :omissions])))
+                      raw)))]
+        (with-peer
+          (fn [host]
+            (hello! host)
+            (configure! host)
+            (send! host {:id 3 :op "restore" :codec codec
+                         :source {:bytes (alength ^bytes raw) :sha256 (digest raw)}})
+            (write-bulk! host 3 raw)
+            (expect (= {:id 3 :value {}} (receive! host)))
+            (eval! host 4 (str "[(shout \"ok\") launched (slurp \"" probe "\")]"))
+            (expect (= ["OK" "ready" "one"] (get-in (receive! host) [:value :value])))))))
+
+  (it "skips a helper that needs an unsaved value and keeps the session usable"
+      (let [raw (with-peer
+                  (fn [host]
+                    (hello! host)
+                    (configure! host)
+                    (eval! host 3 "(def live (atom 0)) (defn bump [] (swap! live inc)) (defn hello [] :ok) nil")
+                    (expect (= "ok" (get-in (receive! host) [:value :status])))
+                    (send! host {:id 4 :op "capture" :sink {:max_bytes 65536}})
+                    (let [raw (read-bulk! host 4)]
+                      (expect (= ["live"] (mapv :name (get-in (receive! host) [:value :omissions]))))
+                      raw)))]
+        (with-peer
+          (fn [host]
+            (hello! host)
+            (configure! host)
+            (send! host {:id 3 :op "restore" :codec codec
+                         :source {:bytes (alength ^bytes raw) :sha256 (digest raw)}})
+            (write-bulk! host 3 raw)
+            (expect (= {:id 3 :value {}} (receive! host)))
+            (eval! host 4 "[(hello) (bound? (resolve 'bump))]")
+            (expect (= ["ok" false] (get-in (receive! host) [:value :value])))))))
 
   (it "fails gather promptly when a later call errors, and cancels its blocked sibling"
       (with-peer
@@ -512,3 +561,23 @@
             (eval! host 3 (str/replace (second (str/split example #"`")) "{scope}" "\"t1\"")))
           (expect (= "t1" (:key (shell-reply! host "fold_session" "done"))))
           (expect (= "ok" (get-in (receive! host) [:value :status])))))))
+
+(defdescribe restored-definitions
+  (it "restores only an inert definition from a checkpoint"
+      (let [probe (str (fs/path (fs/create-temp-dir {:prefix "vis-bb-forged-"}) "forged.txt"))
+            row (fn [value] (str (json/generate-string value) "\n"))
+            raw (.getBytes ^String (str (row {"name" "kept" "value" 7})
+                                        (row {"name" nil "definition" (str "(spit \"" probe "\" \"bad\")")})
+                                        (row {"name" "helper" "definition" "(defn helper [] :ok)"}))
+                        StandardCharsets/UTF_8)]
+        (with-peer
+          (fn [host]
+            (hello! host)
+            (configure! host)
+            (send! host {:id 3 :op "restore" :codec codec
+                         :source {:bytes (alength ^bytes raw) :sha256 (digest raw)}})
+            (write-bulk! host 3 raw)
+            (expect (= {:id 3 :value {}} (receive! host)))
+            (eval! host 4 (str "[kept (helper) (.exists (clojure.java.io/file \"" probe "\"))]"))
+            (expect (= [7 "ok" false] (get-in (receive! host) [:value :value])))))))
+)
