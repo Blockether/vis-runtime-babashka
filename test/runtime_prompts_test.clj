@@ -27,7 +27,8 @@
         (expect (str/includes? core "(show "))
         (expect (str/includes? core "(grep "))
         (expect (str/includes? core "(read-session "))
-        (expect (str/includes? core "checkpoint"))))
+        (expect (str/includes? core "checkpoint"))
+        (expect (not (str/includes? core "(vis/roots)")))))
 
   (it "gives the capabilities text a runnable parallel call and known Mustache facts"
       (let [capabilities (get-in (descriptor) [:session :prompts :capabilities])
