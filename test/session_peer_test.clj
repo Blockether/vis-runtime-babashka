@@ -487,3 +487,28 @@
           (expect (= 10 (:timeout (shell-reply! host "shell_wait" {:done [] :pending [0] :finished []}))))
           (shell-reply! host "shell_wait" {:done [0] :pending [] :finished [{:snapshot {:status "done" :exit 0 :out "hello"}}]})
           (expect (= "hello" (get-in (receive! host) [:value :value]))))))))
+
+(defdescribe session-guidance
+  (it "explains denied network calls without changing other errors"
+      (with-peer
+        (fn [host]
+          (hello! host)
+          (configure! host)
+          (eval! host 3 "(throw (java.net.SocketException. \"Operation not permitted\"))")
+          (let [message (get-in (receive! host) [:value :fault :message])]
+            (expect (str/includes? message "gateway"))
+            (expect (str/includes? message "apropos")))
+          (eval! host 4 "(throw (ex-info \"Permission denied\" {}))")
+          (expect (= "Permission denied" (get-in (receive! host) [:value :fault :message]))))))
+  (it "runs the fold reminder inside bb"
+      (with-peer
+        (fn [host]
+          (hello! host)
+          (configure-shell! host 2 1 [{:id "session.fold_session" :path ["session" "fold_session"]
+                                       :params (mapv #(hash-map :name % :kind "positional_or_keyword" :required true)
+                                                     ["key" "gist"])}])
+          (let [descriptor (json/parse-string (slurp "vis-runtime.json") true)
+                example (get-in descriptor [:session :presentation :fold_call])]
+            (eval! host 3 (str/replace (second (str/split example #"`")) "{scope}" "\"t1\"")))
+          (expect (= "t1" (:key (shell-reply! host "fold_session" "done"))))
+          (expect (= "ok" (get-in (receive! host) [:value :status])))))))

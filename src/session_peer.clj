@@ -37,11 +37,22 @@
         (+ (reduce + (map #(inc (wire/size %)) (take n lines)))
            (wire/size (subs text 0 (min (count text) (dec column)))))))))
 
+(defn- denied-socket? [e]
+  (some (fn [cause]
+          (and (instance? java.net.SocketException cause)
+               (re-find #"(?i)permission denied|operation not permitted|access denied"
+                        (or (ex-message cause) ""))))
+        (take 8 (take-while some? (iterate ex-cause e)))))
+
 (defn- eval-fault [peer source at e]
   (let [{:keys [line column end-line end-column]} at
         start (byte-at source line column)
         end (byte-at source end-line end-column)]
-    (cond-> (exception-fault peer "eval_error" e)
+    (cond-> (if (denied-socket? e)
+              (error peer "eval_error"
+                     (str "Network access denied. Direct access to the Vis gateway is blocked. "
+                          "Use the functions in bb. Run (apropos \"session\") to find them."))
+              (exception-fault peer "eval_error" e))
       (and start end (<= start end)) (assoc :span {:start start :end end}))))
 
 (defn- append-output!
