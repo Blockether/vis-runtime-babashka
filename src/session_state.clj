@@ -1,12 +1,12 @@
 (ns session-state
-  "Pathless bulk transfers and the data-only checkpoint envelope."
+  "Pathless bulk transfers for values and helper definitions."
   (:require [session-data :as data]
             [session-eval :as guest-eval]
             [session-wire :as wire])
   (:import [java.io BufferedInputStream ByteArrayInputStream ByteArrayOutputStream]
            [java.security MessageDigest]))
 
-(def codec {"id" "vis-babashka-data" "version" 2})
+(def codec {"id" "vis-babashka-data" "version" 1})
 (def ^:private row-limit (* 1024 1024))
 (def ^:private row-factory (wire/strict-factory 64))
 (def ^:private max-rows 1024)
@@ -58,9 +58,11 @@
   [guest bindings definitions]
   (let [owned (ns-interns guest)
         reserved (excluded guest bindings)]
-    (filterv (fn [{:keys [name]}]
+    (filterv (fn [{:keys [name function]}]
                (and (not (and name (contains? reserved name)))
-                    (or (nil? name) (contains? owned name))))
+                    (or (nil? name)
+                        (when-let [v (get owned name)]
+                          (and (bound? v) (identical? @v function))))))
              @definitions)))
 
 (defn- encoded-definition [{:keys [name source]}]
@@ -76,14 +78,14 @@
   (let [owned (apply dissoc (ns-interns guest) (excluded guest bindings))
         definitions (kept-definitions guest bindings definitions)
         rows (mapv (fn [{:keys [name] :as entry}] [(some-> name str) (encoded-definition entry)]) definitions)]
-    (when (> (+ (count owned) (count definitions)) max-rows)
+    (when (> (+ (count owned) (count (remove :name definitions))) max-rows)
       (wire/fail! "state_limit" "Too many checkpoint bindings."))
     (let [remaining (volatile! max_bytes)
           write! (fn [raw]
                    (when (neg? (vswap! remaining - (alength ^bytes raw)))
                      (wire/fail! "state_limit" "Checkpoint exceeds its byte limit."))
                    (wire/send-bulk! peer id raw))
-          restored (into #{} (keep first) rows)
+          restored (into #{} (keep (fn [[name raw]] (when raw name))) rows)
           omissions (reduce (fn [rows [sym v]]
                               (let [name (str sym)]
                                 (if-let [raw (encoded-row name v)]
@@ -127,20 +129,19 @@
         [values definitions]))))
 
 (defn- replay!
-  "Evaluate the inert forms of one definition again. A form outside the inert
-   heads is dropped, and a form that needs a value this checkpoint does not
-   keep fails on its own; the session survives both."
-  [guest {:keys [source] :as entry}]
-  (let [done (volatile! true)]
-    (try
-      (guest-eval/read-block guest source
-                             (fn [form]
-                               (if (guest-eval/inert? form)
-                                 (try (eval form)
-                                      (catch Throwable _ (vreset! done false)))
-                                 (vreset! done false))))
-      (catch Throwable _ (vreset! done false)))
-    (when @done entry)))
+  "Validate one whole row before evaluating it. Missing dependencies affect only that helper."
+  [guest {:keys [source name] :as entry}]
+  (try
+    (let [forms (volatile! [])]
+      (guest-eval/read-block guest source #(vswap! forms conj %))
+      (when (= 1 (count @forms))
+        (let [form (first @forms)
+              checked (guest-eval/definition form source)]
+          (when (and checked (= name (:name checked)))
+            (binding [*ns* guest]
+              (let [value (eval form)]
+                (if name (assoc entry :function @value) entry)))))))
+    (catch Throwable _ nil)))
 
 (defn restore! [{:keys [guest bindings definitions] :as peer} stream]
   (let [raw (read-blob! stream)
@@ -148,6 +149,6 @@
         [values entries] (read-rows raw reserved)
         _ (doseq [[sym value] values :when (not (contains? reserved sym))] (intern guest sym value))
         kept (into [] (keep #(replay! guest %))
-                   (remove (fn [{:keys [name]}] (and name (contains? reserved name))) entries))]
+                   (remove (fn [{:keys [name]}] (and name (or (contains? reserved name) (contains? values name)))) entries))]
     (reset! definitions kept)
     {}))

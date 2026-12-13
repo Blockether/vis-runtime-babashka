@@ -135,7 +135,7 @@
                             #(let [v (eval %)]
                                (.flush out) (.flush err)
                                (when-let [entry (guest-eval/definition % guest-eval/*form-text*)]
-                                 (keep-definition! definitions entry))
+                                 (keep-definition! definitions (if (:name entry) (assoc entry :function @v) entry)))
                                v))]
                 (assoc (render peer value) :status "ok"))
               (catch Throwable e {:status "error" :fault (eval-fault peer src @at e)}))))))))

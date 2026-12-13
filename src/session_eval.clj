@@ -50,50 +50,29 @@
       (mapv row (sort-by key owned))
       (some-> (find owned (symbol (str target))) row))))
 
-(defn- literal-value?
-  "True when `form` is a value that the reader and the evaluator do no work for."
-  [form]
-  (or (nil? form) (boolean? form) (number? form) (string? form) (keyword? form)
-      (char? form) (uuid? form)))
-
-(defn- inert-init?
-  "True when evaluating `form` starts no work and keeps no hidden state."
-  [form]
-  (or (literal-value? form)
-      (and (seq? form) (contains? '#{fn fn* quote} (first form)))))
-
-(def ^:private inert-heads
-  "Forms that only load a namespace, declare or define a function."
-  '#{defn defn- defmacro defmacro- declare require use import
-     refer refer-clojure alias})
-
-(defn inert?
-  "True when replaying `form` runs no side effect and needs no live object.
-   A checkpoint runs only these forms again."
-  [form]
-  (and (seq? form)
-       (let [head (first form)]
-         (cond
-           (contains? inert-heads head) true
-           (contains? '#{def defonce} head) (or (= 2 (count form)) (inert-init? (nth form 2)))
-           (= 'do head) (every? inert? (rest form))
-           :else false))))
-
-(defn- definition-name
-  "The guest var that `form` defines, or nil when it defines none."
-  [form]
-  (let [name (second form)]
-    (when (and (contains? '#{defn defn- defmacro defmacro- def defonce} (first form))
-               (symbol? name))
-      name)))
+(defn- literal-spec? [form]
+  (and (seq? form) (= 'quote (first form)) (= 2 (count form))
+       (let [spec (second form)]
+         (or (symbol? spec)
+             (and (vector? spec) (symbol? (first spec))
+                  (every? #(or (symbol? %) (keyword? %) (and (vector? %) (every? symbol? %))) spec))))))
 
 (defn definition
-  "The inert definition in `form` as `{:name sym-or-nil :source text}`, or nil.
-   A definition that would run work or keep a live object when replayed is not
-   inert, and its value travels in the checkpoint rows instead."
+  "Keep plain functions and literal imports. Data travels as values, never initializers."
   [form source]
-  (when (and (string? source) (inert? form))
-    {:name (definition-name form) :source source}))
+  (when (and (seq? form) (string? source))
+    (let [[head name & args] form]
+      (cond
+        (and (contains? '#{defn defn-} head) (simple-symbol? name))
+        {:name name :source source}
+
+        (and (= 'def head) (simple-symbol? name) (= 1 (count args))
+             (seq? (first args)) (contains? '#{fn fn*} (ffirst args)))
+        {:name name :source source}
+
+        (and (contains? '#{require import} head) (seq (rest form))
+             (every? #(or (and (= 'import head) (symbol? %)) (literal-spec? %)) (rest form)))
+        {:source source}))))
 
 (defn read-block
   "Read and consume each form in order. Return the last result."

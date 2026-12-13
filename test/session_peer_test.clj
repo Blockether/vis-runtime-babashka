@@ -17,7 +17,7 @@
    :output_bytes 8388608 :output_events 2048 :output_event_bytes 16384
    :pending_output_bytes 2097152 :inbound_work_bytes 33554432})
 
-(def codec {:id "vis-babashka-data" :version 2})
+(def codec {:id "vis-babashka-data" :version 1})
 (def chunk-bytes 65536)
 
 (defn- awaited! [task]
@@ -277,9 +277,22 @@
             (eval! host 4 "[(= saved {:key #{1/3 3N}}) (step :kept)]")
             (expect (= [true ":kept"] (get-in (receive! host) [:value :value])))))))
 
+  (it "does not replay computed imports or superseded definitions"
+      (let [raw (with-peer
+                  (fn [host]
+                    (hello! host)
+                    (configure! host)
+                    (eval! host 3 "(defn answer [] :old) (def answer (+ 20 22)) (require (do (identity :once) 'clojure.string)) nil")
+                    (expect (= "ok" (get-in (receive! host) [:value :status])))
+                    (send! host {:id 4 :op "capture" :sink {:max_bytes 4096}})
+                    (let [raw (read-bulk! host 4)]
+                      (receive! host)
+                      raw)))]
+        (expect (not (str/includes? (String. ^bytes raw StandardCharsets/UTF_8) "definition")))))
+
   (it "keeps a require and a helper across a checkpoint and replays no side effect"
       (let [probe (str (fs/create-temp-file {:prefix "vis-bb-probe-"}))
-            source (str "(require '[clojure.string :as str]) "
+            source (str "(import java.time.Instant) (require '[clojure.string :as str]) "
                         "(defn shout [s] (str/upper-case s)) "
                         "(def launched (do (spit \"" probe "\" \"one\" :append true) :ready)) nil")
             raw (with-peer
@@ -301,8 +314,8 @@
                          :source {:bytes (alength ^bytes raw) :sha256 (digest raw)}})
             (write-bulk! host 3 raw)
             (expect (= {:id 3 :value {}} (receive! host)))
-            (eval! host 4 (str "[(shout \"ok\") launched (slurp \"" probe "\")]"))
-            (expect (= ["OK" "ready" "one"] (get-in (receive! host) [:value :value])))))))
+            (eval! host 4 (str "[(shout \"ok\") (str Instant) launched (slurp \"" probe "\")]"))
+            (expect (= ["OK" "class java.time.Instant" "ready" "one"] (get-in (receive! host) [:value :value])))))))
 
   (it "skips a helper that needs an unsaved value and keeps the session usable"
       (let [raw (with-peer
@@ -428,6 +441,27 @@
     (:args frame)))
 
 (defdescribe session-processes
+  (it "runs the prompt's Council example through both binding types"
+      (let [root (or (System/getenv "VIS_BB_TEST_PACKAGE") ".")
+            descriptor (json/parse-string-strict (slurp (fs/file root "vis-runtime.json")) true)
+            lead (get-in descriptor [:session :presentation :guides :council_lead])
+            recipe (some #(when (str/starts-with? % "(def kids ") %) (str/split lead #"`"))
+            tool (fn [id params]
+                   {:id id :path (str/split id #"\.")
+                    :params (mapv #(hash-map :name % :kind "positional_or_keyword" :required true) params)})]
+        (expect (string? recipe))
+        (with-peer
+          (fn [host]
+            (hello! host)
+            (configure-shell! host 2 1 [(tool "council.run" ["tasks"]) (tool "session.task_wait" ["handles" "mode"])])
+            (eval! host 3 (str recipe " (task/wait kids \"one\")"))
+            (let [request (receive! host)]
+              (expect (= "council.run" (:tool request)))
+              (send! host {:id (:id request) :value [{:id "a1" :token "t"}]}))
+            (expect (= {:handles [{:id "a1" :token "t"}] :mode "one"}
+                       (shell-reply! host "task_wait" {:done [0] :pending [] :outcomes [{:state "done"}]})))
+            (expect (= "ok" (get-in (receive! host) [:value :status])))))))
+
   (it "routes both shell namespaces and derefable processes through session shell tasks"
       (with-peer
         (fn [host]

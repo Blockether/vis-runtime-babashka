@@ -22,35 +22,33 @@
       (let [core (get-in (descriptor) [:session :prompts :core])]
         (expect (not (str/includes? core "fold")))
         (expect (str/includes? core "(apropos "))
-        (expect (str/includes? core "(doc '"))
+        (expect (str/includes? core "(doc "))
         (expect (str/includes? core "(vis/defs)"))
         (expect (str/includes? core "(show "))
         (expect (str/includes? core "(grep "))
-        (expect (str/includes? core "(read-session "))
+        (expect (not (str/includes? core "(read-session ")))
         (expect (str/includes? core "checkpoint"))
+        (expect (str/includes? core "vis/roots"))
         (expect (not (str/includes? core "(vis/roots)")))))
 
   (it "gives the capabilities text a runnable parallel call and known Mustache facts"
       (let [capabilities (get-in (descriptor) [:session :prompts :capabilities])
             facts (into #{} (map second (re-seq #"\{\{[#^/]?([a-z_]+)\}\}" capabilities)))]
-        (expect (str/includes? capabilities "(gather (show "))
-        (expect (str/includes? capabilities "vis/roots"))
+        (expect (str/includes? capabilities "(vis/gather "))
         (expect (str/includes? capabilities "{{#shell_on}}"))
         (expect (every? #{"shell" "shell_setting" "shell_on" "windows"} facts))))
 
   (it "names a bound verb in every guide"
       (let [guides (get-in (descriptor) [:session :presentation :guides])
             text (fn [key] (get guides key))]
-        (expect (<= 6 (count guides) 8))
+        (expect (<= 4 (count guides) 8))
         (expect (every? #(<= 1 (count %) 4096) (vals guides)))
         (expect (every? #(not (str/includes? % "fold-session")) (vals guides)))
         (expect (every? #(not (re-find #"vis/[a-z]+_[a-z]" %)) (vals guides)))
         (expect (str/includes? (text :history) "(read-session "))
         (expect (str/includes? (text :history) ":view \"blocks\""))
         (expect (str/includes? (text :council_lead) "(council/run "))
-        (expect (str/includes? (text :council_lead) "(gather "))
-        (expect (str/includes? (text :council_child) "(read-session (get-in vis/context"))
+        (expect (str/includes? (text :council_lead) "(task/wait "))
+        (expect (str/includes? (text :council_child) "(get-in vis/context"))
         (expect (str/includes? (text :council_child) "(council/ask "))
-        (expect (str/includes? (text :parent_history_hint) "(read-session "))
-        (expect (str/includes? (text :council_messages) "(council/publish "))
-        (expect (str/includes? (text :council_reply) "pending_replies")))))
+        (expect (str/includes? (text :council_messages) "@(council/publish ")))))
