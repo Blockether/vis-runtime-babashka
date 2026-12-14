@@ -140,24 +140,219 @@
            (when (or (pos? (or lines_added 0)) (pos? (or lines_removed 0)))
              (str "+" (or lines_added 0) " -" (or lines_removed 0)))])))
 
-(defn text
-  "The short print of a language tool result, or nil for any other value."
-  [tool value]
+(def ^:private max-lines
+  "The most lines that a short print shows."
+  20)
+
+(def ^:private max-chars
+  "The most characters of one line in a short print."
+  200)
+
+(defn- verb
+  "The last segment of a tool name: `council.members` gives `members`."
+  [tool]
+  (let [at (str/last-index-of tool ".")]
+    (if at (subs tool (inc at)) tool)))
+
+(defn- field
+  "Read a name from a map that holds text keys or keyword keys."
+  [m k]
+  (let [text (get m k ::missing)]
+    (if (= ::missing text) (get m (keyword k)) text)))
+
+(defn- shown
+  "The text of a plain value, or nil when it says nothing."
+  [value]
+  (cond
+    (or (nil? value) (false? value)) nil
+    (keyword? value) (name value)
+    (string? value) (not-empty (str/trim value))
+    (coll? value) nil
+    :else (not-empty (str value))))
+
+(defn- parts [row names] (join (keep #(shown (field row %)) names)))
+
+(defn- text-lines
+  "The lines of a text, without the blank ones."
+  [text]
+  (when (string? text) (seq (remove str/blank? (str/split-lines text)))))
+
+(defn- rows-text
+  "One line per row. A blank row adds no line."
+  [value line]
+  (let [rows (cond (map? value) [value] (sequential? value) value :else [])
+        lines (remove str/blank? (map line rows))]
+    (when (seq lines) (str/join "\n" lines))))
+
+(defn- clip-line [line]
+  (if (> (count line) max-chars) (str (subs line 0 (dec max-chars)) "…") line))
+
+(defn- limited
+  "Keep a print under the caps of lines and characters, and name the lines left out."
+  [text]
+  (let [lines (mapv clip-line (str/split-lines text))
+        extra (- (count lines) max-lines)]
+    (str/join "\n" (if (pos? extra)
+                      (conj (vec (take max-lines lines))
+                            (str "… " extra " more lines in the value"))
+                      lines))))
+
+(defn- unit [n step label]
+  (let [text (String/format Locale/ROOT "%.1f" (to-array [(/ (double n) step)]))]
+    (str (str/replace text #"\.0$" "") " " label)))
+
+(defn- byte-size [n]
+  (when (and (number? n) (not (neg? n)))
+    (cond
+      (< n 1024) (str (long n) " B")
+      (< n (* 1024 1024)) (unit n 1024 "kB")
+      (< n (* 1024 1024 1024)) (unit n (* 1024 1024) "MB")
+      :else (unit n (* 1024 1024 1024) "GB"))))
+
+(defn- apropos-text [value]
+  (rows-text value #(parts % ["name" "body"])))
+
+(defn- members-text [value]
+  (rows-text value #(parts % ["session_id" "state" "title"])))
+
+(defn- attachment-line [row]
+  (join [(shown (field row "id")) (shown (field row "filename")) (byte-size (field row "size"))]))
+
+(defn- attachments-text [value] (rows-text value attachment-line))
+
+(defn- iterations-line [row]
+  (let [used (field row "iterations_used") budget (field row "iteration_budget")]
+    (when (and (integer? used) (integer? budget)) (str used "/" budget " iterations"))))
+
+(defn- record-text
+  "One head line of the child, then its result, error and open questions."
+  [value]
+  (when (map? value)
+    (let [head (join [(or (shown (field value "id")) (shown (field value "session_id")))
+                      (shown (field value "status"))
+                      (iterations-line value)])
+          extra (keep (fn [[label key]]
+                        (when-let [text (shown (field value key))]
+                          (str label " " (head-line text))))
+                      [["result" "result"] ["error" "error"] ["warning" "warning"]
+                       ["question" "question"] ["answer" "answer"]])
+          lines (remove str/blank? (cons head extra))]
+      (when (seq lines) (str/join "\n" lines)))))
+
+(defn- publish-text [value]
+  (when (map? value)
+    (let [id (field value "entry_id")
+          thread (field value "thread_id")
+          targets (field value "recipients")
+          head (join [(when (integer? id) (str "#" id))
+                      (when (and (integer? thread) (pos? thread)) (str "thread " thread))
+                      (or (shown (field value "title"))
+                          (head-line (shown (field value "content"))))
+                      (when (sequential? targets) (str (count targets) " pinged"))])]
+      (not-empty head))))
+
+(defn- outcome-text [outcome]
+  (or (shown (field outcome "message"))
+      (shown (field outcome "error"))
+      (let [value (field outcome "value")]
+        (cond (string? value) (head-line value)
+              (nil? value) nil
+              :else (pr-str value)))))
+
+(defn- done-text
+  "A head line of done and running handles, then one line for each outcome."
+  [value]
+  (let [done (vec (or (field value "done") []))
+        pending (vec (or (field value "pending") []))
+        head (join [(str (count done) " done")
+                    (when (seq pending) (str (count pending) " running"))])
+        rows (keep-indexed (fn [at outcome]
+                             (join [(str "#" (get done at) " " (or (shown (field outcome "state")) ""))
+                                    (outcome-text outcome)]))
+                           (or (field value "outcomes") []))]
+    (when head (str/join "\n" (remove str/blank? (cons head rows))))))
+
+(defn- repl-eval-text [value]
+  (when (map? value)
+    (if-let [error (shown (field value "error"))]
+      (let [[head & tail] (str/split-lines error)]
+        (str/join "\n" (cons (str "failed: " head)
+                              (keep #(when-not (str/blank? %) (str "  " (str/trim %))) tail))))
+      (let [lines (concat (text-lines (field value "output"))
+                          (text-lines (shown (field value "value")))
+                          (map #(str "↳ repaired: " %)
+                               (keep shown (field value "repairs"))))]
+        (if (seq lines) (str/join "\n" lines) "finished")))))
+
+(defn- repl-session-text [value]
+  (when (map? value)
+    (let [running (field value "is_running")
+          head (join [(cond (true? running) "running" (false? running) "stopped")
+                      (shown (field value "language"))
+                      (shown (field value "directory"))])
+          lines (remove str/blank? [head (shown (field value "detail"))])]
+      (when (seq lines) (str/join "\n" lines)))))
+
+(defn- shell-text
+  "The exit line of a finished shell task, then its output and its error."
+  [value]
+  (when (map? value)
+    (let [code (field value "exit") pid (field value "pid")]
+      (when (integer? code)
+        (let [head (join [(if (zero? code) "✓ exit 0" (str "✗ exit " code))
+                          (when (integer? pid) (str "pid " pid))])
+              err (text-lines (field value "err"))]
+          (str/join "\n" (concat [head] (text-lines (field value "out"))
+                                  (when err (cons "stderr:" (map #(str "  " %) err))))))))))
+
+(defn- shell-wait-text [value]
+  (when (and (map? value) (or (contains? value "done") (contains? value :done)))
+    (let [done (count (or (field value "done") []))
+          pending (count (or (field value "pending") []))]
+      (join [(str done " done") (when (pos? pending) (str pending " running"))]))))
+
+(defn- language-text [tool value]
   (when (and (contains? language-tools tool) (map? value))
-    (not-empty
-     (case tool
-       "run_tests" (when (and (contains? value "passed") (contains? value "failures"))
-                     (tests-text value))
-       "lint_code" (when (and (contains? value "diagnostics") (contains? value "files"))
-                     (lint-text value))
-       "check_syntax" (when (contains? value "diagnostics") (syntax-text value))
-       "format_code" (when (and (contains? value "changed") (contains? value "unchanged"))
-                       (format-text value))
-       nil))))
+    (case tool
+      "run_tests" (when (and (contains? value "passed") (contains? value "failures"))
+                    (tests-text value))
+      "lint_code" (when (and (contains? value "diagnostics") (contains? value "files"))
+                    (lint-text value))
+      "check_syntax" (when (contains? value "diagnostics") (syntax-text value))
+      "format_code" (when (and (contains? value "changed") (contains? value "unchanged"))
+                      (format-text value))
+      nil)))
+
+(def ^:private renderers
+  "The short print of each tool verb, keyed by the last segment of its name."
+  {"apropos" apropos-text
+   "attachments" attachments-text
+   "list_attachments" attachments-text
+   "get_attachment" attachments-text
+   "members" members-text
+   "record" record-text
+   "publish" publish-text
+   "task_wait" done-text
+   "bash" shell-text
+   "bash_wait" shell-wait-text
+   "repl_eval" repl-eval-text
+   "repl_start" repl-session-text
+   "repl_status" repl-session-text
+   "repl_connect" repl-session-text
+   "repl_stop" repl-session-text})
+
+(defn text
+  "The short print of a tool result, or nil for any other value."
+  [tool value]
+  (when (string? tool)
+    (let [tool (verb tool)
+          short (or (language-text tool value)
+                    (when-let [render (get renderers tool)] (render value)))]
+      (when short (not-empty (limited short))))))
 
 (defn hint
-  "Mark a language tool result so that a print shows the short report. The map
-   keeps every key, and its JSON form and checkpoint form stay the same."
+  "Mark a tool result so that a print shows the short text. The value keeps every
+   key, and its JSON form and checkpoint form stay the same."
   [tool value]
   (if-let [short (text tool value)]
     (vary-meta value assoc text-key short data-key value)

@@ -3,7 +3,8 @@
   (:require [babashka.process :as process]
             [clojure.java.io :as io]
             [clojure.java.shell :as java-shell]
-            [clojure.string :as str])
+            [clojure.string :as str]
+            [session-results :as results])
   (:import [java.io ByteArrayInputStream InputStream OutputStream StringReader]
            [java.nio.charset StandardCharsets]
            [java.util Base64]))
@@ -161,11 +162,11 @@
         stdout (deliver-output! out *out* out-file (delay (text! task (if (= err :out) "out" "stdout"))))
         stderr (deliver-output! err *err* err-file (delay (text! task "stderr")))
         result (delay (let [snapshot (wait! task)
-                            result {:pid (or (get snapshot "pid") pid) :cmd cmd :in stdin
-                                    :exit (or (get snapshot "exit") -9)
-                                    :out (completed out stdout) :err (completed err stderr)}]
-                        (when exit-fn (exit-fn result))
-                        result))]
+                            value {:pid (or (get snapshot "pid") pid) :cmd cmd :in stdin
+                                   :exit (or (get snapshot "exit") -9)
+                                   :out (completed out stdout) :err (completed err stderr)}]
+                        (when exit-fn (exit-fn value))
+                        (results/hint "bash" value)))]
     (with-meta (->ShellProcess pid stdin stdout stderr cmd) {::task task ::result result})))
 
 (defn- process [& args]
@@ -234,7 +235,8 @@
    (when-not (and (<= 1 (count jobs) 64) (#{:first :all} mode))
      (throw (ex-info "Use :first or :all with 1 to 64 tasks." {:code "invalid_args"})))
    (let [start (System/nanoTime)
-         result #(hash-map :done (filterv (complement pending?) jobs) :pending (filterv pending? jobs))]
+         result #(results/hint "bash_wait" {:done (filterv (complement pending?) jobs)
+                                            :pending (filterv pending? jobs)})]
      (loop [left timeout]
        (let [{:keys [done pending] :as current} (result)]
          (if (or (empty? pending) (and (= mode :first) (seq done)))
@@ -250,6 +252,19 @@
                (result)
                (recur remaining)))))))))
 
+(defrecord ShellJob [pid command task]
+  clojure.lang.IDeref
+  (deref [_]
+    (let [snapshot (wait! task)]
+      (results/hint "bash" {:pid (get snapshot "pid") :exit (or (get snapshot "exit") -9)
+                            :out (get snapshot "stdout" (get snapshot "out" ""))
+                            :err (get snapshot "stderr" "")}))))
+
+(defmethod print-method ShellJob [job ^java.io.Writer w]
+  (.write w ^String (str (if (live? @(:snapshot (:task job))) "running" "done")
+                         " · pid " (:pid job)
+                         (when-let [command (:command job)] (str " · " command)))))
+
 (defn- start-job
   ([command] (start-job command {}))
   ([command {:keys [wait tty stdin-open] :or {wait 10} :as opts}]
@@ -259,13 +274,7 @@
                    stdin-open (assoc :is_stdin_open true))
          {id "id" token "token" snapshot "snapshot"} (host "shell" {:options options})
          task {:handle {:id id :token token} :snapshot (atom snapshot)}
-         job (with-meta
-               (reify clojure.lang.IDeref
-                 (deref [_]
-                   (let [s (wait! task)]
-                     {:pid (get s "pid") :exit (or (get s "exit") -9)
-                      :out (get s "stdout" (get s "out" "")) :err (get s "stderr" "")})))
-               {::task task})]
+         job (with-meta (->ShellJob (get snapshot "pid") command task) {::task task})]
      (when (not= 0 wait) (wait-jobs [job] {:timeout wait}))
      job)))
 

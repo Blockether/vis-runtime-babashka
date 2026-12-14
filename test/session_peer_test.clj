@@ -639,7 +639,39 @@
             (send! host {:id id :op "eval" :revision 2 :source {:text (pr-str (list (symbol call) "test-command"))}})
             (let [reply (receive! host)]
               (expect (= "error" (get-in reply [:value :status])))
-              (expect (= "shell_disabled" (get-in reply [:value :fault :code])))))))))
+              (expect (= "shell_disabled" (get-in reply [:value :fault :code]))))))))
+
+  (it "prints a shell task, a shell result and a Council list short"
+      (with-peer
+        (fn [host]
+          (hello! host)
+          (configure-shell! host 2 1 (conj shell-tools
+                                           {:id "council.members" :path ["council" "members"]
+                                            :params []}))
+          (let [verb (if (str/starts-with? (System/getProperty "os.name") "Windows") "powershell" "bash")]
+            (eval! host 3 (str "(def p (" verb " \"true\" {:wait 0})) (println p)"))
+            (expect (= "true"
+                       (:command (:options (shell-reply! host "shell"
+                                                         {:id "owned" :token "secret"
+                                                          :snapshot {:status "running" :pid 431}})))))
+            (expect (= (str "running · pid 431 · true" (System/lineSeparator)) (:text (receive! host))))
+            (expect (= "ok" (get-in (receive! host) [:value :status]))))
+          (eval! host 4 "(println @p)")
+          (shell-reply! host "shell_wait"
+                        {:finished [{:snapshot {:status "exited" :exit 0 :stdout "ok" :stderr "warn"}}]})
+          (expect (= (str "✓ exit 0" (System/lineSeparator)
+                          "ok" (System/lineSeparator)
+                          "stderr:" (System/lineSeparator)
+                          "  warn" (System/lineSeparator))
+                     (:text (receive! host))))
+          (expect (= "ok" (get-in (receive! host) [:value :status])))
+          (eval! host 5 "(def agents @(council/members)) (println agents)")
+          (let [frame (receive! host)]
+            (expect (= ["invoke" "council.members"] ((juxt :op :tool) frame)))
+            (send! host {:id (:id frame)
+                         :value [{"session_id" "abc" "title" "Build" "state" "running"}]}))
+          (expect (= (str "abc · running · Build" (System/lineSeparator)) (:text (receive! host))))
+          (expect (= "ok" (get-in (receive! host) [:value :status])))))))
 
 (defdescribe public-shell
   (it "binds the platform shell without a public session namespace"
