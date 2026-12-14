@@ -156,6 +156,27 @@
                                                                :last_seq seq :truncated truncated)}
                   (not reusable?)))))
 
+(def ^:private worker-frame ["java.util.concurrent.ThreadPoolExecutor$Worker" "run"])
+(def ^:private parked-frame ["java.util.concurrent.ThreadPoolExecutor" "getTask"])
+
+(defn- frame?
+  "True when the thread stack holds this class and method."
+  [^Thread thread [class-name method-name]]
+  (boolean (some (fn [^StackTraceElement frame]
+                   (and (= class-name (.getClassName frame)) (= method-name (.getMethodName frame))))
+                 (.getStackTrace thread))))
+
+(defn- settled?
+  "True when a thread that outlived the eval runs no guest code.
+  A pooled worker parked between tasks is idle: the runtime, the JDK process reaper
+  and a pool warmed by an earlier eval all leave one behind.
+  A pooled worker that still runs a task carries guest code, in a fresh or warm pool."
+  [existing thread current live]
+  (cond
+    (or (identical? current live) (identical? thread live)) true
+    (frame? live worker-frame) (frame? live parked-frame)
+    :else (contains? existing live)))
+
 (defn- start-eval! [{:keys [lock active phase service-threads] :as peer} {:strs [id revision] :as frame}]
   (let [holder (promise)
         result (promise)
@@ -172,8 +193,7 @@
                                 (let [current (Thread/currentThread)
                                       ;; GraalVM can still report the joined thread while
                                       ;; it detaches. It cannot run more guest code.
-                                      clean? (every? (fn [t] (or (identical? current t) (identical? thread t)
-                                                                (contains? existing t)))
+                                      clean? (every? (partial settled? existing thread current)
                                                      (keys (Thread/getAllStackTraces)))
                                       report (if clean? @result
                                                  {:status "error" :fault (error peer "background_work" "Native background work outlived eval.")})]

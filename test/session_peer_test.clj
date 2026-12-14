@@ -156,6 +156,27 @@
             (eval! host id (str id))
             (expect (= ["ok" true id] ((juxt :status :reusable :value) (:value (receive! host)))))))))
 
+  (it "keeps a peer that ran a future and a pmap"
+      (with-peer
+        (fn [host]
+          (hello! host)
+          (configure! host)
+          (doseq [[id source value] [[3 "(let [task (future 7)] @task)" 7]
+                                     [4 "(vec (pmap inc [1 2 3]))" [2 3 4]]]]
+            (eval! host id source)
+            (expect (= ["ok" true value] ((juxt :status :reusable :value) (:value (receive! host)))))))))
+
+  (it "keeps a peer after the JDK process reaper started"
+      ;; A JDK process spawn stands in for a library that starts an outside process:
+      ;; its reaper thread stays parked and runs no guest code.
+      {:skip (when (fs/windows?) "The Windows process reaper thread ends with its process.")}
+      (with-peer
+        (fn [host]
+          (hello! host)
+          (configure! host)
+          (eval! host 3 "(-> (.exec (Runtime/getRuntime) (into-array String [\"true\"])) (.waitFor))")
+          (expect (= ["ok" true 0] ((juxt :status :reusable :value) (:value (receive! host))))))))
+
   (it "delivers the shutdown reply before EOF even when the host reads later"
       (with-peer
         (fn [host]
@@ -250,6 +271,20 @@
           (configure! host)
           (eval! host 3 (str "(let [started (promise) worker (Thread. (fn [] (deliver started true) (Thread/sleep 60000)))] "
                              "(.setDaemon worker true) (.start worker) @started) nil"))
+          (let [{:keys [reusable fault]} (:value (receive! host))]
+            (expect (false? reusable))
+            (expect (= "background_work" (:code fault))))
+          (expect (nil? (receive! host))))))
+
+  (it "retires a peer whose future still runs on a warm pool"
+      (with-peer
+        (fn [host]
+          (hello! host)
+          (configure! host)
+          (eval! host 3 "(let [task (future 1)] @task)")
+          (expect (= ["ok" true 1] ((juxt :status :reusable :value) (:value (receive! host)))))
+          (eval! host 4 (str "(let [started (promise) "
+                             "worker (future (deliver started true) (Thread/sleep 60000))] @started) nil"))
           (let [{:keys [reusable fault]} (:value (receive! host))]
             (expect (false? reusable))
             (expect (= "background_work" (:code fault))))
