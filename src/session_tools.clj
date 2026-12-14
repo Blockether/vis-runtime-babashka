@@ -1,6 +1,7 @@
 (ns session-tools
   "Named, revision-checked tool stubs over a single eager invoke lane."
   (:require [clojure.string :as str]
+            [session-results :as results]
             [session-state :as state]
             [vis.internal.session-process :as processes]
             [session-wire :as wire])
@@ -93,7 +94,7 @@
                (when (> (swap! (:invokes ticket) inc) (get @limits "invokes_per_eval"))
                  (wire/fail! "invoke_limit" "Too many calls in this eval."))
                (let [id (reverse! peer (merge {:op "invoke" :eval (:id ticket) :revision revision :tool tool} fields)
-                                  {:kind :invoke :result result :ticket ticket})]
+                                  {:kind :invoke :result result :ticket ticket :tool tool})]
                  (swap! (:calls ticket) assoc id result)
                  (when bulk? (reset! (:running ticket) false))
                  id))]
@@ -146,7 +147,7 @@
 
 (defn reverse-reply!
   [{:keys [pending limits json]} {:strs [id value error] :as frame}]
-  (let [{:keys [kind result ticket]} (get @pending id)]
+  (let [{:keys [kind result ticket tool]} (get @pending id)]
     (when-not (and kind (or (= #{"id" "value"} (set (keys frame)))
                             (and (= #{"id" "error"} (set (keys frame)))
                                  (map? error) (string? (get error "code")) (string? (get error "message"))))
@@ -155,7 +156,8 @@
     (wire/encode! @json (if error error value) (get @limits "tool_result_bytes") false)
     (swap! pending dissoc id)
     (when result
-      (deliver result frame)
+      ;; A language report prints short. The value keeps every key.
+      (deliver result (if error frame (assoc frame "value" (results/hint tool value))))
       (wake! ticket))))
 
 (defn open-reply! [{:keys [pending limits input] :as peer} {:strs [id value_blob] :as frame}]

@@ -80,7 +80,8 @@ against `RUNTIME_UPSTREAM`.
   that commit to `src/vis/internal/view.json`. The builders read defaults and
   bounds from this file. The replay check verifies the copy.
 - `src/session_peer.clj` serves sessions over stdin and stdout. It uses `session_tools.clj` for generic
-  invokes and `session_state.clj` for bulk state. The gateway owns supervision,
+  invokes and `session_state.clj` for bulk state. `session_results.clj` prints a language
+  tool result as a short report and keeps every key of the value. The gateway owns supervision,
   shells, tasks, and checkpoint scheduling.
 - `test/` contains tests for the adapters, package tool, and SDK.
 

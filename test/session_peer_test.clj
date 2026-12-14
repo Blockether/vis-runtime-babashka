@@ -99,6 +99,21 @@
 (def echo-tool {:id "echo" :path ["demo" "echo"]
                 :params [{:name "word" :kind "positional_or_keyword" :required true}]})
 
+(def report-tool {:id "run_tests" :path ["demo" "run_tests"] :params []})
+
+(def lint-tool {:id "lint_code" :path ["demo" "lint_code"] :params []})
+
+(def report
+  {"language" "python" "total" 128 "passed" 128 "failed" 0 "skipped" 0
+   "duration_ms" 1842 "failures" [] "is_passed" true})
+
+(def lint-report
+  {"language" "python" "files" 41 "errors" 3 "warnings" 0 "is_clean" false
+   "diagnostics" [{"path" "src/users.py" "line" 12 "column" 1 "level" "error" "rule" "F401"
+                   "message" "os imported but unused" "count" 3
+                   "also" [{"position" 1 "path" "src/api.py" "line" 8 "column" 1}
+                           {"position" 2 "path" "src/auth.py" "line" 24 "column" 1}]}]})
+
 (defn- configure! [host]
   (expect (= {:id 2 :value {}}
              (exchange! host {:id 2 :op "configure" :revision 1
@@ -226,6 +241,39 @@
           (eval! host 4 "[saved (get vis/context \"cwd\")]")
           (expect (= [7 "/test"] (get-in (receive! host) [:value :value])))
           (expect (= {:id 5 :value {}} (exchange! host {:id 5 :op "shutdown"})))
+          (expect (nil? (receive! host))))))
+
+  (it "prints a language report short and keeps every key"
+      (with-peer
+        (fn [host]
+          (hello! host)
+          (expect (= {:id 2 :value {}}
+                     (exchange! host {:id 2 :op "configure" :revision 1 :context {"cwd" "/test"}
+                                      :tools [report-tool lint-tool]})))
+          (eval! host 3 "(def out (vis/gather (demo/run_tests) (demo/lint_code))) out")
+          (let [[test-call lint-call] [(receive! host) (receive! host)]]
+            (expect (= ["run_tests" "lint_code"] (mapv :tool [test-call lint-call])))
+            (send! host {:id (:id test-call) :value report})
+            (send! host {:id (:id lint-call) :value lint-report}))
+          (let [{:keys [value]} (receive! host)]
+            (expect (= "ok" (:status value)))
+            ;; The value is the data that the host sent.
+            (expect (= (json/parse-string (json/generate-string [report lint-report]) true)
+                       (:value value)))
+            ;; A nested report prints its first line only.
+            (expect (= "[128 passed · 1.84s 3 errors · 41 files]" (:display value))))
+          (eval! host 4 "(println out) (get (first out) \"passed\")")
+          (let [frames (loop [frames []]
+                         (let [frame (receive! host)]
+                           (if (= 4 (:id frame)) {:output frames :result frame}
+                               (recur (conj frames frame)))))]
+            (expect (= (str "[128 passed · 1.84s 3 errors · 41 files]" (System/lineSeparator))
+                       (apply str (map :text (:output frames)))))
+            (expect (= [128 true] ((juxt :value :reusable) (:value (:result frames))))))
+          (eval! host 5 "(println (first out))")
+          (expect (= (str "128 passed · 1.84s" (System/lineSeparator)) (:text (receive! host))))
+          (expect (= "ok" (get-in (receive! host) [:value :status])))
+          (expect (= {:id 6 :value {}} (exchange! host {:id 6 :op "shutdown"})))
           (expect (nil? (receive! host))))))
 
   (it "wakes a targeted promise wait and reuses the namespace only after unwind"

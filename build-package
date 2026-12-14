@@ -24,7 +24,8 @@ mkdir "$scratch/package"
 cp "$root/LICENSE" "$scratch/package/"
 # Keep the Clojure namespace paths in the package.
 sources=(vis.clj bb.edn package_tool.clj extension_worker.clj extension_bindings.clj
-         session_peer.clj session_wire.clj session_tools.clj session_eval.clj session_data.clj session_state.clj)
+         session_peer.clj session_wire.clj session_tools.clj session_eval.clj session_data.clj session_state.clj
+         session_results.clj)
 for source in "${sources[@]}"; do
   cp "$root/src/$source" "$scratch/package/"
 done
