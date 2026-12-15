@@ -89,7 +89,7 @@
                   (swap! pending dissoc id)
                   (deliver result {"error" cancelled}))
                 (when task (future-cancel task))))
-            (start-call! [{:strs [id call target kind arguments]}]
+            (start-call! [{:strs [id call target kind arguments context]}]
               (let [table (case kind "tool" :tools "callback" :callbacks nil)
                     handler (get-in @exports [table target])
                     token (Object.)
@@ -100,7 +100,8 @@
                              (throw (ex-info "Too many extension calls or a duplicate call." {:code "pending_limit"})))
                            (swap! calls assoc call {:token token})
                            (try
-                             (let [task (binding [context/*context* {::context/invoke (partial host-call call token)}
+                             (let [task (binding [context/*context* {::context/invoke (partial host-call call token)
+                                                                     ::context/session-id (get-in context ["session" "id"])}
                                                   sdk/*setting-readers* (:setting-readers @exports)]
                                           (if (= "tool" kind)
                                             (apply-tool handler arguments)

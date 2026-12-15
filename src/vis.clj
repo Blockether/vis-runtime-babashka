@@ -22,6 +22,11 @@
 
 (def ^:dynamic ^:no-doc *definitions* nil)
 
+(defn session-id
+  "The session ID for this extension call, or nil for a sessionless call."
+  []
+  (::context/session-id context/*context*))
+
 (def ^:dynamic session nil)
 
 (def ^:dynamic roots {})

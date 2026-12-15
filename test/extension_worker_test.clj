@@ -81,18 +81,18 @@
       (with-peer
         (fn [{:keys [dir] :as host}]
           (spit (fs/file dir "fixture.clj")
-                "(ns fixture (:require [vis :as vis])) (vis/defasync probe [] (.println System/out \"not a frame\") (vis/state-dir))")
+                "(ns fixture (:require [vis :as vis])) (vis/defasync probe [] (.println System/out \"not a frame\") [(vis/state-dir) (vis/session-id)])")
           (request! host {:id 1 :op "hello" :role "extension" :protocol_version 1 :limits {}})
           (expect (= 1 (:id (next-frame! host))))
           (request! host {:id 2 :op "bind" :package_dir (str dir) :implementation "fixture.clj#fixture"
                           :declaration {:tools [{:id "probe" :parameters []}]}})
           (expect (= {:id 2 :value {:bound ["probe"]}} (next-frame! host)))
-          (doseq [[id call] [[3 "first"] [4 "second"]]]
-            (request! host {:id id :op "call" :call call :target "probe" :kind "tool" :arguments {}}))
+          (doseq [[id call ctx] [[3 "first" {:session {:id "s1"}}] [4 "second" {}]]]
+            (request! host {:id id :op "call" :call call :target "probe" :kind "tool" :arguments {} :context ctx}))
           (let [a (next-frame! host) b (next-frame! host)]
             (expect (= #{"first" "second"} (set (map :call [a b]))))
             (doseq [{:keys [id call]} [b a]] (host-reply! host {:id id :value call})))
-          (expect (= #{{:id 3 :value "first"} {:id 4 :value "second"}}
+          (expect (= #{{:id 3 :value ["first" "s1"]} {:id 4 :value ["second" nil]}}
                      (set [(next-frame! host) (next-frame! host)])))
           (stop! host 5))))
 
