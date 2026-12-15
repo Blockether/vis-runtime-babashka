@@ -238,7 +238,7 @@
             (doseq [{:keys [id args]} (reverse invokes)] (send! host {:id id :value (:word args)})))
           (expect (= {:status "ok" :reusable true :last_seq 2 :truncated false :value ["a" "b"]}
                      (dissoc (:value (receive! host)) :display)))
-          (eval! host 4 "[saved (get vis/context \"cwd\")]")
+          (eval! host 4 "[saved (get vis/ctx \"cwd\")]")
           (expect (= [7 "/test"] (get-in (receive! host) [:value :value])))
           (expect (= {:id 5 :value {}} (exchange! host {:id 5 :op "shutdown"})))
           (expect (nil? (receive! host))))))
@@ -445,10 +445,10 @@
           (eval! host 3 "(def old demo/echo) nil")
           (expect (= "ok" (get-in (receive! host) [:value :status])))
           (let [configure {:id 4 :op "configure" :revision 2 :context {"cwd" "/new"}}
-                collision (assoc echo-tool :id "x" :path ["vis" "context"])]
+                collision (assoc echo-tool :id "x" :path ["vis" "ctx"])]
             (expect (= "binding_collision"
                        (get-in (exchange! host (assoc configure :tools [collision])) [:error :code])))
-            (eval! host 5 "(get vis/context \"cwd\")")
+            (eval! host 5 "(get vis/ctx \"cwd\")")
             (expect (= "/test" (get-in (receive! host) [:value :value])))
             (expect (= {} (:value (exchange! host (assoc configure :id 6 :tools [echo-tool]))))))
           (send! host {:id 7 :op "eval" :revision 2 :source {:text "(old \"stale\")"}})

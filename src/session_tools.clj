@@ -278,5 +278,5 @@
         (swap! spaces conj space)))
     (reset! bindings (set targets))
     (reset! has-shell shell?)
-    (intern 'vis 'context new-context)
+    (intern 'vis 'ctx new-context)
     (intern 'vis 'roots root-paths)))

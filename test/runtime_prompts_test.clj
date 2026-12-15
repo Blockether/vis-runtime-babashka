@@ -49,6 +49,6 @@
         (expect (str/includes? (text :history) ":view \"blocks\""))
         (expect (str/includes? (text :council_lead) "(council/run "))
         (expect (str/includes? (text :council_lead) "(task/wait "))
-        (expect (str/includes? (text :council_child) "(get-in vis/context"))
+        (expect (str/includes? (text :council_child) "(get-in vis/ctx"))
         (expect (str/includes? (text :council_child) "(council/ask "))
         (expect (str/includes? (text :council_messages) "@(council/publish ")))))
