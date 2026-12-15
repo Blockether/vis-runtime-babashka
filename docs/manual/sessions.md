@@ -30,8 +30,9 @@ Existing sessions keep the runtime they started with.
 ## Call tools
 
 Call session tools directly with `(show path)`, `(grep query)` or `(read-session id)`.
-`slurp` and `spit` treat `~` as a literal directory name. For a file under the
-session home, use `(clojure.java.io/file (System/getenv "HOME") "notes.txt")`.
+`slurp` and `spit` treat `~` as a literal directory name. To expand it, load
+`(require '[babashka.fs :as fs])` and use `(fs/expand-home "~/notes.txt")`.
+The session sets `user.home` from `HOME` before the first block.
 The file must be inside a granted root.
 
 The gateway validates the session facts. `vis/ctx` holds the full snapshot.

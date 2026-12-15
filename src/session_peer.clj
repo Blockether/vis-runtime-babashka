@@ -333,6 +333,9 @@
       (when @input (wire/fail! "invalid_frame" "Bulk stream is missing its end marker.")))))
 
 (defn- serve! []
+  ;; babashka.fs caches user.home on first use. Match the gateway's HOME.
+  (when-let [home (not-empty (System/getenv "HOME"))]
+    (System/setProperty "user.home" home))
   (let [in (BufferedInputStream. System/in)
         out System/out
         guest (create-ns 'vis.session)

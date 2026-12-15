@@ -835,13 +835,15 @@
         (fn [{:keys [home] :as host}]
           (hello! host)
           (configure! host)
-          (eval! host 3 (str "(require '[clojure.java.io :as io])\n"
+          (eval! host 3 (str "(require '[clojure.java.io :as io] '[babashka.fs :as fs])\n"
                              "(.mkdir (io/file \"~\"))\n"
                              "(spit \"~/notes.txt\" \"literal\")\n"
                              "(let [f (io/file (System/getenv \"HOME\") \"notes.txt\")]\n"
                              "  (spit f \"home\")\n"
-                             "  [(slurp \"~/notes.txt\") (slurp f) (str (io/file \"~\"))])"))
-          (expect (= ["literal" "home" "~"] (get-in (receive! host) [:value :value])))
+                             "  [(slurp \"~/notes.txt\") (slurp f) (str (io/file \"~\"))\n"
+                             "   (System/getProperty \"user.home\") (str (fs/expand-home \"~\"))\n"
+                             "   (= (str f) (str (fs/expand-home \"~/notes.txt\")))])"))
+          (expect (= ["literal" "home" "~" home home true] (get-in (receive! host) [:value :value])))
           (expect (= "home" (slurp (fs/file home "notes.txt"))))
           (expect (= {:id 4 :value {}} (exchange! host {:id 4 :op "shutdown"}))))
         {:home true})))
