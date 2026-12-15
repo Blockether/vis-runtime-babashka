@@ -437,47 +437,67 @@
               (send! host {:id slow :error {:code "cancelled" :message "Cancelled."}}))
             (expect (= "tool_failed" (get-in (receive! host) [:value :fault :code])))))))
 
-  (it "grants only the roots that the access map references"
+  (it "grants the filesystem entries that the access map names"
       (with-peer
         (fn [host]
           (hello! host)
-          (let [context {"session" {"id" "example"
-                                    "access" {"filesystem" {"project_root_path" "read-write"
-                                                            "lib" "read-only"}}}
-                         "filesystem" {"roots" {"project_root_path" {"path" "/project"}
-                                                "lib" {"path" "/lib" "description" "Library"}
-                                                "private" {"path" "/private"}}}}]
+          (let [context {"session" {"id" "example" "root" "project" "runtime" "babashka"}
+                         "filesystem" {"project" {"path" "/project" "source" "project"}
+                                       "lib" {"path" "/lib" "description" "Library"}
+                                       "private" {"path" "/private"}}
+                         "access" {"jailed" false "changes_require" "reload"
+                                   "filesystem" {"project" "read-write" "lib" "read-only"}}}]
             (expect (= {:id 2 :value {}}
                        (exchange! host {:id 2 :op "configure" :revision 1
                                         :context context :tools [echo-tool]})))
-            (eval! host 3 (str "[(get-in vis/ctx [\"session\" \"id\"]) (get vis/roots \"project_root_path\") "
-                               "(get vis/roots \"lib\") (get vis/roots \"private\") "
+            (eval! host 3 (str "[(get-in vis/ctx [\"session\" \"id\"]) (get-in vis/ctx [\"filesystem\" \"lib\" \"path\"]) "
+                               "(get vis/roots \"project\") (get vis/roots \"lib\") (get vis/roots \"private\") "
                                "(sort-by first (into [] vis/roots))]"))
-            (expect (= ["example" "/project" "/lib" nil [["lib" "/lib"] ["project_root_path" "/project"]]]
+            (expect (= ["example" "/lib" "/project" "/lib" nil [["lib" "/lib"] ["project" "/project"]]]
                        (get-in (receive! host) [:value :value]))))
           (expect (= {:id 4 :value {}} (exchange! host {:id 4 :op "shutdown"}))))))
 
-  (it "refuses a bad filesystem mode and a grant that names no root"
+  (it "refuses every invalid context whole and keeps the bound one"
       (with-peer
         (fn [host]
           (hello! host)
           (configure! host)
-          (let [context (fn [grants] {"session" {"access" {"filesystem" grants}}
-                                      "filesystem" {"roots" {"lib" {"path" "/lib"}}}})
-                configure (fn [id grants] {:id id :op "configure" :revision 2
-                                           :context (context grants) :tools [echo-tool]})]
-            (expect (= "invalid_context"
-                       (get-in (exchange! host (configure 3 {"lib" "read-mostly"})) [:error :code])))
-            (expect (= "invalid_context"
-                       (get-in (exchange! host (configure 4 {"docs" "read-only"})) [:error :code])))
+          (let [base {"session" {"id" "s"} "filesystem" {"lib" {"path" "/lib"}}
+                      "access" {"filesystem" {"lib" "read-only"}}}
+                field (fn [path value] (assoc-in base path value))
+                cases {"unknown domain" (assoc base "unexpected" {})
+                       "unknown entry field" (field ["filesystem" "lib" "mode"] "read-write")
+                       "unknown entry name" (field ["filesystem" "lib" "name"] "lib")
+                       "empty path" (field ["filesystem" "lib" "path"] "")
+                       "blank path" (field ["filesystem" "lib" "path"] " ")
+                       "relative path" (field ["filesystem" "lib" "path"] "rel")
+                       "blank entry ID" (assoc-in base ["filesystem" " " "path"] "/lib")
+                       "duplicate path" (assoc base "filesystem" {"lib" {"path" "/lib"}
+                                                                  "other" {"path" "/lib"}})
+                       "unknown mode" (field ["access" "filesystem" "lib"] "wrong")
+                       "dangling grant" (assoc base "filesystem" {})
+                       "grant list" (field ["access" "filesystem"] [])
+                       "filesystem list" (assoc base "filesystem" [])
+                       "filesystem null" (assoc base "filesystem" nil)
+                       "session field" (field ["session" "access"] {})
+                       "unknown root" (field ["session" "root"] "missing")}
+                counter (atom 3)
+                next! #(swap! counter inc)]
+            (doseq [[name context] (sort-by key cases)]
+              (send! host {:id (next!) :op "configure" :revision 2 :context context :tools [echo-tool]})
+              (expect (= ["invalid_context" name]
+                         (let [reply (receive! host)]
+                           [(get-in reply [:error :code]) name]))))
             ;; A refused context keeps the old one, and its revision stays open.
-            (eval! host 5 "(get vis/ctx \"cwd\")")
+            (eval! host (next!) "(get vis/ctx \"cwd\")")
             (expect (= "/test" (get-in (receive! host) [:value :value])))
-            (expect (= {:id 6 :value {}} (exchange! host (configure 6 {"lib" "read-only"}))))
-            (send! host {:id 7 :op "eval" :revision 2
+            (expect (= {:value {}} (dissoc (exchange! host {:id (next!) :op "configure" :revision 2
+                                                            :context base :tools [echo-tool]}) :id)))
+            (send! host {:id (next!) :op "eval" :revision 2
                          :source {:text "[(get vis/roots \"lib\") (sort-by first (into [] vis/roots))]"}})
             (expect (= ["/lib" [["lib" "/lib"]]] (get-in (receive! host) [:value :value]))))
-          (expect (= {:id 8 :value {}} (exchange! host {:id 8 :op "shutdown"}))))))
+          (send! host {:id 90 :op "shutdown"})
+          (expect (= {:id 90 :value {}} (receive! host))))))
 
   (it "grants nothing to a context without a filesystem"
       (with-peer
@@ -722,7 +742,37 @@
             (send! host {:id (:id frame)
                          :value [{"session_id" "abc" "title" "Build" "state" "running"}]}))
           (expect (= (str "abc · running · Build" (System/lineSeparator)) (:text (receive! host))))
-          (expect (= "ok" (get-in (receive! host) [:value :status])))))))
+          (expect (= "ok" (get-in (receive! host) [:value :status]))))))
+
+  (it "lists, opens and removes tasks by ID without a handle"
+      (with-peer
+        (fn [host]
+          (hello! host)
+          (configure-shell! host 2 1 shell-tools)
+          (eval! host 3 "(bash/list)")
+          (expect (= {:operation "list" :options {}} (shell-reply! host "shell_operation" ["t1" "t7"])))
+          (expect (= ["t1" "t7"] (get-in (receive! host) [:value :value])))
+          (eval! host 4 "(def t7 (bash/get \"t7\")) (:pid t7)")
+          (expect (= {:operation "get" :options {:id "t7"}}
+                     (shell-reply! host "shell_operation" {:id "t7" :token "owned" :snapshot {:status "running" :pid 431
+                                                                                             :command "cargo test"}})))
+          (expect (= 431 (get-in (receive! host) [:value :value])))
+          (eval! host 5 "(bash/logs t7 {:offset 1024})")
+          (expect (= {:handle {:id "t7" :token "owned"} :operation "logs"
+                      :options {:stream "out" :offset 1024}}
+                     (shell-reply! host "shell_operation"
+                                   {:__vis_page__ {:text "later" :next_offset 2048
+                                                   :data {:offset 1024 :is_eof false}}})))
+          (expect (= {:text "later" :offset 1024 :next_offset 2048 :is_eof false}
+                     (get-in (receive! host) [:value :value])))
+          (eval! host 6 "(bash/remove \"t1\")")
+          (expect (= {:operation "remove" :options {:id "t1"}} (shell-reply! host "shell_operation" false)))
+          (expect (false? (get-in (receive! host) [:value :value])))
+          ;; The three ID operations take an ID only, and logs takes one options map.
+          (eval! host 7 "(bash/get \"\")")
+          (expect (= "invalid_args" (get-in (receive! host) [:value :fault :code])))
+          (eval! host 8 "(bash/logs t7 :err)")
+          (expect (= "invalid_args" (get-in (receive! host) [:value :fault :code])))))))
 
 (defdescribe public-shell
   (it "binds the platform shell without a public session namespace"

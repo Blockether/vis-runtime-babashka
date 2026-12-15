@@ -1,6 +1,7 @@
 (ns session-tools
   "Named, revision-checked tool stubs over a single eager invoke lane."
   (:require [clojure.string :as str]
+            [session-context :as context]
             [session-results :as results]
             [session-state :as state]
             [vis.internal.session-process :as processes]
@@ -241,30 +242,10 @@
     (wire/fail! (get error "kind") (get error "message"))
     (or (get-in v ["__vis_page__" "text"]) (when (get v "__vis_display__") (get v "value")) v)))
 
-(def ^:private root-modes
-  "Modes the access map gives a root."
-  #{"read-only" "read-write"})
-
-(defn- granted-roots
-  "Match each granted root name to its path. A root without a grant stays out."
-  [context]
-  (let [grants (get-in context ["session" "access" "filesystem"])
-        rows (get-in context ["filesystem" "roots"])]
-    (when-not (and (or (nil? grants) (map? grants)) (or (nil? rows) (map? rows)))
-      (wire/fail! "invalid_context" "Give the filesystem grants and roots as objects keyed by a root name."))
-    (reduce-kv
-     (fn [paths name mode]
-       (when-not (contains? root-modes mode)
-         (wire/fail! "invalid_context" (str "Give the granted root " name " the read-only or read-write mode.")))
-       (let [path (get-in rows [name "path"])]
-         (when-not (and (string? name) (string? path) (not (str/blank? path)))
-           (wire/fail! "invalid_context" (str "The access map grants the root " name ", which has no path.")))
-         (assoc paths name path)))
-     {} (or grants {}))))
-
 (defn configure!
   [{:keys [guest bindings spaces has-shell] :as peer} revision new-context tools]
-  (let [shell? (every? (set (map #(get % "id") tools)) shell-services)
+  (let [new-context (context/validate! new-context)
+        shell? (every? (set (map #(get % "id") tools)) shell-services)
         rows (concat (mapcat #(tool-rows guest %) tools)
                      (when shell?
                        (for [[suffix f] processes/shell-api]
@@ -274,7 +255,7 @@
                          (str/replace (get tool "doc" "") "[secret:" "[secret ")]))
         facts {"names" (vec (keys docs)) "docs" docs}
         targets (map first rows)
-        root-paths (granted-roots new-context)]
+        root-paths (context/roots new-context)]
     (when (or (not= (count tools) (count (set (map #(get % "id") tools))))
               (not= (count targets) (count (set targets))))
       (wire/fail! "binding_collision" "Two tools claim the same name."))

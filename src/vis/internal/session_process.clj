@@ -26,6 +26,24 @@
 (defn- operation [handle op options]
   (host "shell_operation" {:handle handle :operation op :options options}))
 
+(defn- service
+  "Call an operation that names its own task instead of holding a handle."
+  [op options]
+  (host "shell_operation" {:operation op :options options}))
+
+(defn- task-id [id]
+  (when-not (and (string? id) (not (str/blank? id)))
+    (throw (ex-info "Give the shell task ID that list returned." {:code "invalid_args"})))
+  id)
+
+(defn- recorded
+  "The task behind a shell descriptor, with the handle that later operations use."
+  [descriptor]
+  (let [{id "id" token "token" snapshot "snapshot"} descriptor]
+    (when-not (and (string? id) (string? token))
+      (throw (ex-info "The shell reply has no ID and token." {:code "invalid_shell"})))
+    {:handle {:id id :token token} :snapshot (atom (or snapshot {}))}))
+
 (defn- live? [snapshot]
   (contains? #{nil "starting" "running"} (get snapshot "status")))
 
@@ -155,9 +173,8 @@
                   pipe? (assoc :is_stdin_open true)
                   (and (some? in) (not= :closed in)) (assoc :stdin (input-option in in-enc)))
         _ (when pre-start-fn (pre-start-fn {:cmd cmd}))
-        {id "id" token "token" snapshot "snapshot"} (host "shell" {:options options})
-        task {:handle {:id id :token token} :snapshot (atom snapshot)}
-        pid (get snapshot "pid")
+        task (recorded (host "shell" {:options options}))
+        pid (get-in @(:snapshot task) ["pid"])
         stdin (when pipe? (input-stream task))
         stdout (deliver-output! out *out* out-file (delay (text! task (if (= err :out) "out" "stdout"))))
         stderr (deliver-output! err *err* err-file (delay (text! task "stderr")))
@@ -265,6 +282,14 @@
                          " · pid " (:pid job)
                          (when-let [command (:command job)] (str " · " command)))))
 
+(defn- shell-job
+  "The task of a handle. Without a command it prints the one the host recorded."
+  [command task]
+  (with-meta (->ShellJob (get-in @(:snapshot task) ["pid"])
+                         (or command (get-in @(:snapshot task) ["command"]))
+                         task)
+    {::task task}))
+
 (defn- start-job
   ([command] (start-job command {}))
   ([command {:keys [wait tty stdin-open] :or {wait 10} :as opts}]
@@ -272,18 +297,54 @@
    (let [options (cond-> (assoc (dissoc opts :wait :tty :stdin-open) :command command)
                    tty (assoc :is_tty true)
                    stdin-open (assoc :is_stdin_open true))
-         {id "id" token "token" snapshot "snapshot"} (host "shell" {:options options})
-         task {:handle {:id id :token token} :snapshot (atom snapshot)}
-         job (with-meta (->ShellJob (get snapshot "pid") command task) {::task task})]
+         job (shell-job command (recorded (host "shell" {:options options})))]
      (when (not= 0 wait) (wait-jobs [job] {:timeout wait}))
      job)))
 
+(defn- list-tasks
+  "The IDs of the tasks that this session can still reach."
+  []
+  (let [ids (service "list" {})]
+    (when-not (and (vector? ids) (every? #(and (string? %) (not (str/blank? %))) ids))
+      (throw (ex-info "The shell list did not return task IDs." {:code "invalid_shell"})))
+    ids))
+
+(defn- get-task [id]
+  (shell-job nil (recorded (service "get" {:id (task-id id)}))))
+
+(defn- remove-task
+  "Drop the record and the log of a finished task. The host refuses a live one."
+  [id]
+  (let [removed (service "remove" {:id (task-id id)})]
+    (when-not (boolean? removed)
+      (throw (ex-info "The shell remove did not report a result." {:code "invalid_shell"})))
+    removed))
+
+(defn- log-page
+  "One page of a task log. The host reports the offset of the next page."
+  [job opts]
+  (when-not (or (nil? opts) (map? opts))
+    (throw (ex-info "Give the log options as one keyword map." {:code "invalid_args"})))
+  (let [reply (operation (:handle (task-of job)) "logs"
+                         (cond-> {:stream (name (or (:stream opts) :out))}
+                           (:offset opts) (assoc :offset (:offset opts))
+                           (:limit opts) (assoc :limit (:limit opts))))
+        page (get reply "__vis_page__")]
+    (when-not (map? page)
+      (throw (ex-info "The shell log reply holds no page." {:code "invalid_shell"})))
+    (let [data (get page "data")]
+      {"text" (get page "text" "")
+       "offset" (get data "offset" 0)
+       "next_offset" (get page "next_offset")
+       "is_eof" (get data "is_eof")})))
+
 (def shell-api
   {[] start-job
+   ["list"] list-tasks
+   ["get"] get-task
+   ["remove"] remove-task
    ["wait"] wait-jobs
-   ["logs"] (fn [job & [stream]]
-              (operation (:handle (task-of job)) "logs"
-                         {:stream (name (or stream :out)) :offset 0 :max_pages 1000000}))
+   ["logs"] log-page
    ["send"] (fn [job text & [opts]]
               (operation (:handle (task-of job)) "send"
                          {:text text :is_enter false :is_last (boolean (:eof opts))}))

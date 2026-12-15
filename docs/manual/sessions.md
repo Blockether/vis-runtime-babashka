@@ -30,9 +30,10 @@ Existing sessions keep the runtime they started with.
 ## Call tools
 
 Call session tools directly with `(show path)`, `(grep query)` or `(read-session id)`.
-`vis/ctx` holds the session facts, the granted filesystem roots and their modes.
-`vis/roots` maps each granted root name to its path. A root without a grant never
-appears.
+`vis/ctx` holds the session facts. `filesystem` maps each root ID to its path and
+`access` gives the mode of each granted ID. `vis/roots` maps each granted ID to its
+path, so a root without a grant never appears. The session root is an ID in
+`filesystem`, not a path.
 Extension calls return handles. Use
 `@handle`, `(vis/gather a b)` or `(vis/cancel handle)` before the block ends.
 
@@ -44,7 +45,14 @@ Extension calls return handles. Use
 
 On Windows use `powershell` and `powershell/wait`. The default wait is 10 seconds.
 Use `:wait nil` to wait for exit. A wait timeout leaves the command running.
-Read output with `(bash/logs build)` or stop it with `(bash/cancel build)`.
+Read output with `(bash/logs build {:offset 0})`: it returns one page as a map with
+`:text`, `:offset`, `:next_offset` and `:is_eof`. Read the next page at its
+`:next_offset`, and pick a stream with `{:stream :err}`. Stop the command with
+`(bash/cancel build)`.
+`(bash/list)` gives the IDs of the tasks that this session can still reach.
+`(bash/get "t307")` returns the handle of one task without waiting.
+`(bash/remove "t307")` drops the record and the log of a finished task and refuses a
+live one.
 For a terminal use `{:tty true :wait 0}` and `(bash/send build text)`.
 The gateway also runs `babashka.process` and `clojure.java.shell/sh` with literal arguments.
 

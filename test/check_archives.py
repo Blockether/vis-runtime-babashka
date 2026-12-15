@@ -18,11 +18,13 @@ FILES = {
             "extension_worker.clj",
             "extension_bindings.clj",
             "session_peer.clj",
+            "session_context.clj",
             "session_wire.clj",
             "session_tools.clj",
             "session_eval.clj",
             "session_data.clj",
             "session_state.clj",
+            "session_results.clj",
         )
     },
     **{
