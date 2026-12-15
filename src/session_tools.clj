@@ -56,8 +56,8 @@
 (defn- wake! [{:keys [^ArrayBlockingQueue updates]}]
   (.offer updates true))
 
-(defn- cancel! [peer ticket call result]
-  (locking (:lock peer)
+(defn- cancel! [{:keys [lock] :as peer} ticket call result]
+  (locking lock
     (when (contains? @(:calls ticket) call)
       (swap! (:calls ticket) dissoc call)
       (when (contains? @(:pending peer) call)
@@ -67,7 +67,7 @@
       (wake! ticket)
       true)))
 
-(defn- take! [peer ticket call result]
+(defn- take! [{:keys [lock]} ticket call result]
   (try
     (let [{:strs [value error]} @result]
       (when error (throw (ex-info (get error "message") {:code (get error "code")})))
@@ -75,7 +75,7 @@
     (finally
       ;; Keep a still-pending call registered after InterruptedException so cleanup sends its cancel.
       (when (realized? result)
-        (locking (:lock peer) (swap! (:calls ticket) dissoc call))))))
+        (locking lock (swap! (:calls ticket) dissoc call))))))
 
 (defn- invoke! [{:keys [lock active limits json] :as peer} revision tool args]
   (let [limit (get @limits "args_bytes")
@@ -244,7 +244,7 @@
 
 (defn configure!
   [{:keys [guest bindings spaces has-shell] :as peer} revision new-context tools]
-  (let [new-context (context/validate! new-context)
+  (let [root-paths (context/roots new-context)
         shell? (every? (set (map #(get % "id") tools)) shell-services)
         rows (concat (mapcat #(tool-rows guest %) tools)
                      (when shell?
@@ -254,8 +254,7 @@
                         [(if (= space (ns-name guest)) (str member) (str space "/" member))
                          (str/replace (get tool "doc" "") "[secret:" "[secret ")]))
         facts {"names" (vec (keys docs)) "docs" docs}
-        targets (map first rows)
-        root-paths (context/roots new-context)]
+        targets (map first rows)]
     (when (or (not= (count tools) (count (set (map #(get % "id") tools))))
               (not= (count targets) (count (set targets))))
       (wire/fail! "binding_collision" "Two tools claim the same name."))

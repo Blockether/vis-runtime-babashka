@@ -33,10 +33,12 @@ Call session tools directly with `(show path)`, `(grep query)` or `(read-session
 `slurp` and `spit` treat `~` as a literal directory name. For a file under the
 session home, use `(clojure.java.io/file (System/getenv "HOME") "notes.txt")`.
 The file must be inside a granted root.
-`vis/ctx` holds the session facts. `filesystem` maps each root ID to its path and
-`access` gives the mode of each granted ID. `vis/roots` maps each granted ID to its
-path, so a root without a grant never appears. The session root is an ID in
-`filesystem`, not a path.
+
+The gateway validates the session facts. `vis/ctx` holds the full snapshot.
+For each ID with mode `read-only` or `read-write` in `access.filesystem`,
+`vis/roots` maps that ID to `filesystem[id].path`. Each configure replaces the
+previous grants. Neither `session.root` nor the working directory grants access.
+
 Extension calls return handles. Use
 `@handle`, `(vis/gather a b)` or `(vis/cancel handle)` before the block ends.
 
@@ -53,6 +55,16 @@ Read output with `(bash/logs build {:offset 0})`: it returns one page as a map w
 `:next_offset`, and pick a stream with `{:stream :err}`. Stop the command with
 `(bash/cancel build)`.
 `(bash/list)` gives the IDs of the tasks that this session can still reach.
+Pass one keyword map to select a page. For example,
+`(bash/list {:summary true :status :running :offset 10 :limit 10})` skips the first
+ten running tasks and returns up to ten more. Each summary has `id`, `status`,
+`started_at` and `exit`. Omit `:summary` or set it to `false` for IDs.
+
+The gateway checks the options and filters by `:status` first. Use `:running` or
+`:finished`, or omit the filter for both. The `:offset` is a nonnegative integer
+that counts matching tasks to skip. The `:limit` is a positive integer that caps
+the number returned. On Windows use `powershell/list`.
+
 `(bash/get "t307")` returns the handle of one task without waiting.
 `(bash/remove "t307")` drops the record and the log of a finished task and refuses a
 live one.

@@ -100,7 +100,7 @@
 
 (defn- read-rows
   "Split the checkpoint into binding values and inert definitions, in order."
-  [raw reserved]
+  [raw]
   (with-open [in (BufferedInputStream. (ByteArrayInputStream. raw))]
     (loop [values {} definitions [] rows 0]
       (if-let [line (wire/read-line! in row-limit)]
@@ -143,10 +143,10 @@
                 (if name (assoc entry :function @value) entry)))))))
     (catch Throwable _ nil)))
 
-(defn restore! [{:keys [guest bindings definitions] :as peer} stream]
+(defn restore! [{:keys [guest bindings definitions]} stream]
   (let [raw (read-blob! stream)
         reserved (excluded guest bindings)
-        [values entries] (read-rows raw reserved)
+        [values entries] (read-rows raw)
         _ (doseq [[sym value] values :when (not (contains? reserved sym))] (intern guest sym value))
         kept (into [] (keep #(replay! guest %))
                    (remove (fn [{:keys [name]}] (and name (or (contains? reserved name) (contains? values name)))) entries))]

@@ -302,12 +302,17 @@
      job)))
 
 (defn- list-tasks
-  "The IDs of the tasks that this session can still reach."
-  []
-  (let [ids (service "list" {})]
-    (when-not (and (vector? ids) (every? #(and (string? %) (not (str/blank? %))) ids))
-      (throw (ex-info "The shell list did not return task IDs." {:code "invalid_shell"})))
-    ids))
+  "Return IDs by default or summary maps with :summary true.
+   The host validates options and applies :status, :offset and :limit in order."
+  ([] (list-tasks {}))
+  ([opts]
+   (when-not (and (map? opts) (every? keyword? (keys opts)))
+     (throw (ex-info "Give the list options as one keyword map." {:code "invalid_args"})))
+   (let [rows (service "list" opts)
+         row? (if (true? (:summary opts)) map? #(and (string? %) (not (str/blank? %))))]
+     (when-not (and (vector? rows) (every? row? rows))
+       (throw (ex-info "Unexpected shell list result." {:code "invalid_shell"})))
+     rows)))
 
 (defn- get-task [id]
   (shell-job nil (recorded (service "get" {:id (task-id id)}))))

@@ -77,7 +77,7 @@
       (expect (nil? (results/text "run_tests" {"unknown" true})))
       (expect (= {"matches" 2} (results/hint "grep" {"matches" 2})))))
 
-(defdescribe print
+(defdescribe report-printing
   (it "prints a report short, a list of reports by its first line"
       (expect (= "128 passed · 1.84s" (printed (results/hint "run_tests" report))))
       (expect (= "128 passed · 1.84s" (str (results/hint "run_tests" report))))
