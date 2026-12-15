@@ -30,6 +30,9 @@ Existing sessions keep the runtime they started with.
 ## Call tools
 
 Call session tools directly with `(show path)`, `(grep query)` or `(read-session id)`.
+A path may start with `~` or `~/` to name the home directory. `slurp`, `spit` and
+the `clojure.java.io` path functions expand it. The expanded path still needs a
+filesystem grant, like every other path.
 `vis/ctx` holds the session facts. `filesystem` maps each root ID to its path and
 `access` gives the mode of each granted ID. `vis/roots` maps each granted ID to its
 path, so a root without a grant never appears. The session root is an ID in

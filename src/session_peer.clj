@@ -5,6 +5,7 @@
             [session-state :as state]
             [session-tools :as tools]
             [session-wire :as wire]
+            [vis.internal.session-paths :as paths]
             [vis.internal.session-process :as processes])
   (:import [java.io BufferedInputStream BufferedReader ByteArrayInputStream OutputStream OutputStreamWriter StringReader]
            [java.nio.charset StandardCharsets]
@@ -347,6 +348,7 @@
     (System/setOut System/err)
     (binding [*ns* guest] (refer 'clojure.core))
     (processes/install!)
+    (paths/install!)
     (create-ns 'vis)
     (intern 'vis 'gather tools/gather)
     (intern 'vis 'cancel tools/cancel-handle)

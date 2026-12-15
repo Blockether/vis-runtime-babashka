@@ -26,24 +26,29 @@
          value)
        (finally (future-cancel task))))
 
-(defn- with-peer [test!]
-  (let [dir (fs/create-temp-dir {:prefix "vis-bb-peer-"})
-        package (System/getenv "VIS_BB_TEST_PACKAGE")
-        root (str (fs/absolutize (or package "src")))
-        exe (-> (ProcessHandle/current) .info .command (.orElse nil) fs/absolutize str)
-        argv (if package
-               (let [descriptor (json/parse-string-strict (slurp (fs/file root "vis-runtime.json")) true)]
-                 (mapv #(-> % (str/replace "${bb}" exe) (str/replace "${runtime_dir}" root))
-                       (get-in descriptor [:commands :session])))
-               [exe "--config" (str root "/bb.edn") "--classpath" root (str root "/session_peer.clj")])]
-    (try (let [worker (process/process argv {:dir (str dir) :err :string})]
-           (try (with-open [in (BufferedInputStream. (:out worker)) out (:in worker)]
-                  (test! {:out out :in in}))
-                (catch Throwable e
-                  (when-let [exit (deref worker 50 nil)] (println (:err exit)))
-                  (throw e))
-                (finally (process/destroy-tree worker) @worker)))
-         (finally (fs/delete-tree dir)))))
+(defn- with-peer
+  ([test!] (with-peer test! {}))
+  ([test! {:keys [home]}]
+   (let [dir (fs/create-temp-dir {:prefix "vis-bb-peer-"})
+         home-root (when home (str (fs/create-dirs (fs/file dir "home"))))
+         package (System/getenv "VIS_BB_TEST_PACKAGE")
+         root (str (fs/absolutize (or package "src")))
+         exe (-> (ProcessHandle/current) .info .command (.orElse nil) fs/absolutize str)
+         argv (if package
+                (let [descriptor (json/parse-string-strict (slurp (fs/file root "vis-runtime.json")) true)]
+                  (mapv #(-> % (str/replace "${bb}" exe) (str/replace "${runtime_dir}" root))
+                        (get-in descriptor [:commands :session])))
+                [exe "--config" (str root "/bb.edn") "--classpath" root (str root "/session_peer.clj")])
+         opts (cond-> {:dir (str dir) :err :string}
+                home (assoc :extra-env {"HOME" home-root "USERPROFILE" home-root}))]
+     (try (let [worker (process/process argv opts)]
+            (try (with-open [in (BufferedInputStream. (:out worker)) out (:in worker)]
+                   (test! (cond-> {:out out :in in} home (assoc :home home-root))))
+                 (catch Throwable e
+                   (when-let [exit (deref worker 50 nil)] (println (:err exit)))
+                   (throw e))
+                 (finally (process/destroy-tree worker) @worker)))
+          (finally (fs/delete-tree dir))))))
 
 (defn- send-raw! [^OutputStream out ^bytes raw]
   (.write out raw 0 (alength raw))
@@ -811,6 +816,27 @@
             (eval! host 3 (str/replace (second (str/split example #"`")) "{scope}" "\"t1\"")))
           (expect (= "t1" (:key (shell-reply! host "fold_session" "done"))))
           (expect (= "ok" (get-in (receive! host) [:value :status])))))))
+
+(defdescribe session-paths
+  (it "expands a leading ~ in the file functions of a block"
+      (with-peer
+        (fn [{:keys [home] :as host}]
+          (hello! host)
+          (configure! host)
+          (eval! host 3 (str "(spit \"~/notes.txt\" \"home\")\n"
+                             "(spit \"~/notes.txt\" \"!\" :append true)\n"
+                             "[(slurp \"~/notes.txt\")\n"
+                             " (slurp (clojure.java.io/file \"~/notes.txt\"))\n"
+                             " (with-open [r (clojure.java.io/reader \"~/notes.txt\")] (slurp r))\n"
+                             " (str (clojure.java.io/file \"~\"))\n"
+                             " (.getPath (clojure.java.io/file \"~other/x\"))\n"
+                             " (str (clojure.java.io/file \"dir\" \"~\" \"child\"))\n"
+                             " (.exists (clojure.java.io/file \"notes.txt\"))]"))
+          (expect (= ["home!" "home!" "home!" home "~other/x" "dir/~/child" false]
+                     (get-in (receive! host) [:value :value])))
+          (expect (= "home!" (slurp (fs/file home "notes.txt"))))
+          (expect (= {:id 4 :value {}} (exchange! host {:id 4 :op "shutdown"}))))
+        {:home true})))
 
 (defdescribe restored-definitions
   (it "restores only an inert definition from a checkpoint"
