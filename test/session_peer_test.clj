@@ -818,23 +818,19 @@
           (expect (= "ok" (get-in (receive! host) [:value :status])))))))
 
 (defdescribe session-paths
-  (it "expands a leading ~ in the file functions of a block"
+  (it "keeps ~ literal unless the block supplies the session home"
       (with-peer
         (fn [{:keys [home] :as host}]
           (hello! host)
           (configure! host)
-          (eval! host 3 (str "(spit \"~/notes.txt\" \"home\")\n"
-                             "(spit \"~/notes.txt\" \"!\" :append true)\n"
-                             "[(slurp \"~/notes.txt\")\n"
-                             " (slurp (clojure.java.io/file \"~/notes.txt\"))\n"
-                             " (with-open [r (clojure.java.io/reader \"~/notes.txt\")] (slurp r))\n"
-                             " (str (clojure.java.io/file \"~\"))\n"
-                             " (.getPath (clojure.java.io/file \"~other/x\"))\n"
-                             " (str (clojure.java.io/file \"dir\" \"~\" \"child\"))\n"
-                             " (.exists (clojure.java.io/file \"notes.txt\"))]"))
-          (expect (= ["home!" "home!" "home!" home "~other/x" "dir/~/child" false]
-                     (get-in (receive! host) [:value :value])))
-          (expect (= "home!" (slurp (fs/file home "notes.txt"))))
+          (eval! host 3 (str "(require '[clojure.java.io :as io])\n"
+                             "(.mkdir (io/file \"~\"))\n"
+                             "(spit \"~/notes.txt\" \"literal\")\n"
+                             "(let [f (io/file (System/getenv \"HOME\") \"notes.txt\")]\n"
+                             "  (spit f \"home\")\n"
+                             "  [(slurp \"~/notes.txt\") (slurp f) (str (io/file \"~\"))])"))
+          (expect (= ["literal" "home" "~"] (get-in (receive! host) [:value :value])))
+          (expect (= "home" (slurp (fs/file home "notes.txt"))))
           (expect (= {:id 4 :value {}} (exchange! host {:id 4 :op "shutdown"}))))
         {:home true})))
 
