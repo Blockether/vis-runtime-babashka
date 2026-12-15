@@ -30,7 +30,10 @@ Existing sessions keep the runtime they started with.
 ## Call tools
 
 Call session tools directly with `(show path)`, `(grep query)` or `(read-session id)`.
-Use `vis/ctx` for session facts. Extension calls return handles. Use
+`vis/ctx` holds the session facts, the granted filesystem roots and their modes.
+`vis/roots` maps each granted root name to its path. A root without a grant never
+appears.
+Extension calls return handles. Use
 `@handle`, `(vis/gather a b)` or `(vis/cancel handle)` before the block ends.
 
 ```clojure

@@ -437,6 +437,57 @@
               (send! host {:id slow :error {:code "cancelled" :message "Cancelled."}}))
             (expect (= "tool_failed" (get-in (receive! host) [:value :fault :code])))))))
 
+  (it "grants only the roots that the access map references"
+      (with-peer
+        (fn [host]
+          (hello! host)
+          (let [context {"session" {"id" "example"
+                                    "access" {"filesystem" {"project_root_path" "read-write"
+                                                            "lib" "read-only"}}}
+                         "filesystem" {"roots" {"project_root_path" {"path" "/project"}
+                                                "lib" {"path" "/lib" "description" "Library"}
+                                                "private" {"path" "/private"}}}}]
+            (expect (= {:id 2 :value {}}
+                       (exchange! host {:id 2 :op "configure" :revision 1
+                                        :context context :tools [echo-tool]})))
+            (eval! host 3 (str "[(get-in vis/ctx [\"session\" \"id\"]) (get vis/roots \"project_root_path\") "
+                               "(get vis/roots \"lib\") (get vis/roots \"private\") "
+                               "(sort-by first (into [] vis/roots))]"))
+            (expect (= ["example" "/project" "/lib" nil [["lib" "/lib"] ["project_root_path" "/project"]]]
+                       (get-in (receive! host) [:value :value]))))
+          (expect (= {:id 4 :value {}} (exchange! host {:id 4 :op "shutdown"}))))))
+
+  (it "refuses a bad filesystem mode and a grant that names no root"
+      (with-peer
+        (fn [host]
+          (hello! host)
+          (configure! host)
+          (let [context (fn [grants] {"session" {"access" {"filesystem" grants}}
+                                      "filesystem" {"roots" {"lib" {"path" "/lib"}}}})
+                configure (fn [id grants] {:id id :op "configure" :revision 2
+                                           :context (context grants) :tools [echo-tool]})]
+            (expect (= "invalid_context"
+                       (get-in (exchange! host (configure 3 {"lib" "read-mostly"})) [:error :code])))
+            (expect (= "invalid_context"
+                       (get-in (exchange! host (configure 4 {"docs" "read-only"})) [:error :code])))
+            ;; A refused context keeps the old one, and its revision stays open.
+            (eval! host 5 "(get vis/ctx \"cwd\")")
+            (expect (= "/test" (get-in (receive! host) [:value :value])))
+            (expect (= {:id 6 :value {}} (exchange! host (configure 6 {"lib" "read-only"}))))
+            (send! host {:id 7 :op "eval" :revision 2
+                         :source {:text "[(get vis/roots \"lib\") (sort-by first (into [] vis/roots))]"}})
+            (expect (= ["/lib" [["lib" "/lib"]]] (get-in (receive! host) [:value :value]))))
+          (expect (= {:id 8 :value {}} (exchange! host {:id 8 :op "shutdown"}))))))
+
+  (it "grants nothing to a context without a filesystem"
+      (with-peer
+        (fn [host]
+          (hello! host)
+          (configure! host)
+          (eval! host 3 "[(into {} vis/roots) (get vis/ctx \"cwd\")]")
+          (expect (= [{} "/test"] (get-in (receive! host) [:value :value])))
+          (expect (= {:id 4 :value {}} (exchange! host {:id 4 :op "shutdown"}))))))
+
   (it "rejects a configure collision whole and fences stale stubs after a later configure"
       (with-peer
         (fn [host]
