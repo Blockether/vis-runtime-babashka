@@ -260,12 +260,13 @@
            current
            (let [step (min 600 (or left 600))
                  tasks (mapv task-of pending)
-                 reply (host "shell_wait" {:handles (mapv :handle tasks) :timeout step})
+                 reply (host "shell_wait" {:handles (mapv :handle tasks) :timeout step :steerable true})
                  remaining (when timeout (- timeout (/ (- (System/nanoTime) start) 1e9)))]
              (doseq [[i row] (map vector (get reply "done") (get reply "finished"))]
                (reset! (:snapshot (tasks i)) (get row "snapshot")))
-             (if (and remaining (or (not (pos? remaining))
-                                    (and (= step left) (empty? (get reply "done")))))
+             (if (or (true? (get reply "steered"))
+                     (and remaining (or (not (pos? remaining))
+                                        (and (= step left) (empty? (get reply "done"))))))
                (result)
                (recur remaining)))))))))
 

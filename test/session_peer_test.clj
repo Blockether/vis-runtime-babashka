@@ -792,6 +792,21 @@
           (expect (= "invalid_args" (get-in (receive! host) [:value :fault :code])))))))
 
 (defdescribe public-shell
+  (it "returns pending jobs when input wakes an unbounded wait"
+    (with-peer
+      (fn [host]
+        (hello! host)
+        (configure-shell! host 2 1 shell-tools)
+        (let [verb (if (str/starts-with? (System/getProperty "os.name") "Windows") "powershell" "bash")
+              handle {:id "t1" :token "owned"}]
+          (eval! host 3 (str "(let [p (" verb " \"long\" {:wait 0}) "
+                             "      {:keys [done pending]} (" verb "/wait [p] {:mode :all})] "
+                             "  [(empty? done) (= [p] pending)])"))
+          (shell-reply! host "shell" (assoc handle :snapshot {:status "running"}))
+          (expect (= {:handles [handle] :timeout 600 :steerable true}
+                     (shell-reply! host "shell_wait" {:done [] :pending [0] :finished [] :steered true})))
+          (expect (= [true true] (get-in (receive! host) [:value :value])))))))
+
   (it "binds the platform shell without a public session namespace"
     (with-peer
       (fn [host]
@@ -801,7 +816,9 @@
           (eval! host 3 (str "(do (assert (nil? (resolve 'session/shell))) (def p (" verb " \"long\")) (:out @p))"))
           (expect (= "long" (get-in (shell-reply! host "shell" {:id "t1" :token "owned" :snapshot {:status "running"}}) [:options :command])))
           (expect (= 10 (:timeout (shell-reply! host "shell_wait" {:done [] :pending [0] :finished []}))))
-          (shell-reply! host "shell_wait" {:done [0] :pending [] :finished [{:snapshot {:status "done" :exit 0 :out "hello"}}]})
+          (expect (= {:handles [{:id "t1" :token "owned"}] :timeout 600}
+                     (shell-reply! host "shell_wait"
+                                   {:done [0] :pending [] :finished [{:snapshot {:status "done" :exit 0 :out "hello"}}]})))
           (expect (= "hello" (get-in (receive! host) [:value :value]))))))))
 
 (defdescribe session-guidance
