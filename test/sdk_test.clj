@@ -1,7 +1,8 @@
 (ns sdk-test
   (:require [lazytest.core :refer [defdescribe expect it]]
             [org.httpkit.server :as server]
-            [vis])
+            [vis]
+            [vis.internal.context :as context])
   (:import [java.io InputStream]))
 
 (defdescribe gateway-client
@@ -28,3 +29,39 @@
                       :body "{\"test_key\":7}"}
                      (deref seen 1000 nil)))
           (finally (server/server-stop! listener))))))
+
+(defn- record-calls
+  "Run f with a host that records each call and answers with reply."
+  [reply f]
+  (let [calls (atom [])]
+    (binding [context/*context*
+              {::context/invoke (fn [service payload]
+                                  (swap! calls conj [service payload])
+                                  (reply service))}]
+      (f))
+    @calls))
+
+(defdescribe seconds-on-the-wire
+  (it "sends second-valued options as millisecond wire keys"
+      (expect (= [[:shell ["ls" {:wait-ms 1500 :timeout-ms 60000 :cwd "/w"}]]
+                  [:process [["ls"] {:timeout-ms 250}]]
+                  [:bus-subscribe {:op :poll :id "s1" :wait-ms 2000}]
+                  [:input-cancel {:op :poll :id "f1" :wait-ms 0}]
+                  [:ask {:prompt "Go?" :timeout-ms 37}]]
+                 (record-calls (constantly nil)
+                               #(do (vis/shell! "ls" {:wait 1.5 :timeout 60 :cwd "/w"})
+                                    (vis/run-process! ["ls"] {:timeout 0.25})
+                                    (vis/bus-poll! "s1" 2)
+                                    (vis/poll-input! "f1")
+                                    (vis/ask! {:prompt "Go?" :timeout 0.037}))))))
+  (it "refuses millisecond option names"
+      (expect (= "Unknown option :timeout-ms. Use :timeout in seconds."
+                 (try (record-calls (constantly nil) #(vis/ask! {:prompt "Go?" :timeout-ms 5}))
+                      (catch clojure.lang.ExceptionInfo e (ex-message e))))))
+  (it "reads the signal time from published_at"
+      (expect (= {:topic "t" :scope :session :data 1 :published-at 1700000000000}
+                 (let [seen (atom nil)]
+                   (record-calls (constantly {"signal" {"topic" "t" "scope" "session" "data" 1
+                                                        "published_at" 1700000000000}})
+                                 #(reset! seen (vis/bus-poll! "s1" 0)))
+                   @seen)))))

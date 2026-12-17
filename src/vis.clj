@@ -291,16 +291,38 @@
 
 (defn temp-dir "Return a writable scratch directory for this tool call." [] (context/call! :temp-dir nil))
 
+(defn- millis
+  "Convert seconds to whole milliseconds, or keep nil."
+  [seconds]
+  (when (some? seconds)
+    (when-not (and (number? seconds) (not (neg? seconds)))
+      (throw (ex-info "Give the time in seconds as a number of 0 or more." {:code "invalid" :value seconds})))
+    (long (Math/round (* 1000.0 (double seconds))))))
+
+(defn- seconds-opts
+  "Replace second-valued options with their millisecond wire keys."
+  [opts renames]
+  (when-let [old (some #{:timeout-ms :wait-ms :timeout-secs} (keys opts))]
+    (throw (ex-info (str "Unknown option " old ". Use :timeout in seconds.") {:code "invalid"})))
+  (reduce-kv (fn [opts k wire]
+               (if (contains? opts k)
+                 (-> opts (dissoc k) (assoc wire (millis (get opts k))))
+                 opts))
+             opts
+             renames))
+
 (defn ask!
-  "Ask for text or confirmation. Set :is-masked for a secret or :is-confirmation for Continue/Stop."
+  "Ask for text or confirmation. Set :is-masked for a secret or :is-confirmation for Continue/Stop.
+   :timeout limits the wait in seconds."
   [opts]
-  (let [row (context/call! :ask opts)]
+  (let [row (context/call! :ask (seconds-opts opts {:timeout :timeout-ms}))]
     {:status (keyword (get row "status")) :value (get row "value")}))
 
 (defn run-process!
-  "Run an argument vector in the session jail with merged output."
+  "Run an argument vector in the session jail with merged output.
+   :timeout stops the process after that many seconds."
   ([argv] (run-process! argv {}))
-  ([argv opts] (context/call! :process [argv opts])))
+  ([argv opts] (context/call! :process [argv (seconds-opts opts {:timeout :timeout-ms})])))
 
 (defn- shell-handle
   [row]
@@ -315,14 +337,16 @@
 
 (defn shell!
   "Start a jailed shell. Give absolute paths in :read-only and :read-write.
-   :timeout-secs is the initial wait, not a process deadline."
+   :wait is the initial wait in seconds, at most 30. :timeout stops the process
+   after that many seconds."
   ([command] (shell! command {}))
-  ([command opts] (shell-handle (context/call! :shell [command opts]))))
+  ([command opts]
+   (shell-handle (context/call! :shell [command (seconds-opts opts {:wait :wait-ms :timeout :timeout-ms})]))))
 
 (defn shell-wait
-  "Wait up to timeout-secs for an owned shell. Use 0 to poll without waiting."
-  [id timeout-secs]
-  (shell-handle (context/call! :shell-wait [id timeout-secs])))
+  "Wait up to timeout seconds for an owned shell. Use 0 to poll without waiting."
+  [id timeout]
+  (shell-handle (context/call! :shell-wait [id timeout])))
 
 (defn shell-attach
   "Attach to a live shell that this extension owns, or return nil."
@@ -381,14 +405,14 @@
         "id")))
 
 (defn bus-poll!
-  "Read the next signal from a subscription. Wait at most wait-ms, or return nil."
+  "Read the next signal from a subscription. Wait at most timeout seconds, or return nil."
   ([id] (bus-poll! id 0))
-  ([id wait-ms]
-   (when-let [signal (get (context/call! :bus-subscribe {:op :poll :id id :wait-ms wait-ms}) "signal")]
+  ([id timeout]
+   (when-let [signal (get (context/call! :bus-subscribe {:op :poll :id id :wait-ms (millis timeout)}) "signal")]
      {:topic (get signal "topic")
       :scope (keyword (get signal "scope"))
       :data (get signal "data")
-      :published-at-ms (get signal "published_at_ms")})))
+      :published-at (get signal "published_at")})))
 
 (defn bus-close!
   "Close a subscription that this worker opened in this session."
@@ -537,13 +561,13 @@
 (defn start-input!
   "Open a form without waiting and return its handle. Takes the options of ask-form!."
   [opts]
-  (get (context/call! :input-cancel {:op :open :request opts}) "id"))
+  (get (context/call! :input-cancel {:op :open :request (seconds-opts opts {:timeout :timeout-ms})}) "id"))
 
 (defn poll-input!
-  "Take the answer to an open form, or return nil. Use wait-ms to wait for an answer.
+  "Take the answer to an open form, or return nil. Use timeout seconds to wait for an answer.
    A finished answer can only be taken once."
   ([id] (poll-input! id 0))
-  ([id wait-ms] (input-answer (context/call! :input-cancel {:op :poll :id id :wait-ms wait-ms}))))
+  ([id timeout] (input-answer (context/call! :input-cancel {:op :poll :id id :wait-ms (millis timeout)}))))
 
 (defn cancel-input!
   "Cancel a dismissable form opened by this worker in the current session."
@@ -551,11 +575,11 @@
   (get (context/call! :input-cancel {:op :cancel :id id}) "is_cancelled"))
 
 (defn ask-form!
-  "Ask the caller to fill a form. Give :title and :nodes, and optional :timeout-ms.
+  "Ask the caller to fill a form. Give :title and :nodes, and optional :timeout in seconds.
    Returns :is-submitted, :reason, :request-id and :values. Field IDs stay strings.
    Password and one-time code fields return secret handles, not plaintext."
   [opts]
-  (input-answer (context/call! :ask-form opts)))
+  (input-answer (context/call! :ask-form (seconds-opts opts {:timeout :timeout-ms}))))
 
 (defn reveal-secret
   "Read the plaintext behind an opaque handle, or nil if it is gone. Do not log it."

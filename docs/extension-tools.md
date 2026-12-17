@@ -55,7 +55,7 @@ Use these functions to call the host:
 - `ask!` accepts `:prompt`, optional `:title`, and optional `:is-masked`. It
   returns `{:status :answered :value text}` or `{:status :cancelled :value nil}`.
   Set `:is-confirmation true` to show Continue and Stop without a text field.
-  A submitted confirmation has `:value true`. Set `:timeout-ms` to limit the wait.
+  A submitted confirmation has `:value true`. Set `:timeout` in seconds to limit the wait.
   Do not print, store, or return a masked answer. It is for use in the trusted
   extension only.
 - `setting` reads a setting declared in the extension contract. `getenv` reads
@@ -75,9 +75,11 @@ Use these functions to call the host:
   attachment limit stays on disk as a reference. Use `attach-bytes!` for data
   that is not in a file. `notify!` sends a notice to the session.
 - `run-process!` runs a literal argument vector in the session jail with one
-  output stream. `shell!` starts a managed shell in the same jail. Its options
-  include `:cwd`, `:env`, `:read-only`, `:read-write`, `:shell-id`, and
-  `:timeout-secs` (the initial wait, zero by default). Give absolute paths for
+  output stream. Its `:timeout` stops the process after that many seconds.
+  `shell!` starts a managed shell in the same jail. Its options include `:cwd`,
+  `:env`, `:read-only`, `:read-write`, `:shell-id`, `:wait` (the initial wait in
+  seconds, at most 30) and `:timeout` (stop the process after that many
+  seconds). Give absolute paths for
   both grant options. Use `:read-only` for an extension toolchain. Vis checks
   these paths as it checks Python extension read grants. The jail's deny rules
   still apply. Do not select grant paths from tool inputs. A wait that ends

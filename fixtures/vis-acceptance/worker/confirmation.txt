@@ -1,2 +1,2 @@
 (ns vis-greeter.core (:require [vis :as vis]))
-(defn ^:vis/async greet [prompt] (future (vis/ask! {:prompt prompt :is-confirmation true :timeout-ms 37})))
+(defn ^:vis/async greet [prompt] (future (vis/ask! {:prompt prompt :is-confirmation true :timeout 0.037})))
