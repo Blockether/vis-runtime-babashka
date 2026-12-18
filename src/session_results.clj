@@ -2,8 +2,11 @@
   "Compact prints for language tool results.
    The short text is a hint on the map. Every key stays reachable, and the JSON
    form and the checkpoint form keep the same data."
-  (:require [clojure.string :as str])
-  (:import [java.util Locale]))
+  (:require [cheshire.core :as json]
+            [clojure.string :as str])
+  (:import [java.nio ByteBuffer]
+           [java.nio.charset CharacterCodingException CodingErrorAction StandardCharsets]
+           [java.util Locale]))
 
 (def language-tools
   "The tools whose results print as a short report."
@@ -43,6 +46,15 @@
     (defmethod print-method class-name [m w] (print-hint m w plain))))
 
 (doseq [class-name (keys plain-print)] (install-print! class-name))
+
+(declare bytes-text)
+
+;; Bytes print as their text or their size, never as an object address. An
+;; attachment read is bytes; this keeps its print short and useful.
+(defmethod print-method (Class/forName "[B") [data ^java.io.Writer w]
+  (let [text (bytes-text data)
+        ^String shown (if *nested* (head-line text) text)]
+    (.write w shown)))
 
 ;; Text -----------------------------------------------------------------------
 
@@ -209,6 +221,31 @@
       (< n (* 1024 1024 1024)) (unit n (* 1024 1024) "MB")
       :else (unit n (* 1024 1024 1024) "GB"))))
 
+(defn- utf8
+  "The text of `data`, or nil when it is not UTF-8 or holds a NUL."
+  [^bytes data]
+  (try
+    (let [text (str (.decode (doto (.newDecoder StandardCharsets/UTF_8)
+                               (.onMalformedInput CodingErrorAction/REPORT)
+                               (.onUnmappableCharacter CodingErrorAction/REPORT))
+                             (ByteBuffer/wrap data)))]
+      (when-not (str/includes? text "\u0000") text))
+    (catch CharacterCodingException _ nil)))
+
+(defn bytes-text
+  "The short print of bytes: the text within the caps, or the size of binary data."
+  [^bytes data]
+  (let [size (or (byte-size (alength data)) "0 B")]
+    (if-let [text (utf8 data)]
+      (let [lines (str/split-lines text)
+            room (dec (long max-lines))
+            extra (- (count lines) room)]
+        (if (pos? extra)
+          (str (limited (str/join "\n" (take room lines)))
+               "\n… " extra " more lines, " size "; (String. data \"UTF-8\") reads all")
+          (if (str/blank? text) (str "<" size " text>") (limited text))))
+      (str "<" size " binary data>"))))
+
 (defn- apropos-text [value]
   (rows-text value #(parts % ["name" "body"])))
 
@@ -341,13 +378,55 @@
    "repl_connect" repl-session-text
    "repl_stop" repl-session-text})
 
+(defn- mcp-block
+  "One MCP content block: its text, or what it is and how big."
+  [block]
+  (if-not (map? block)
+    (shown block)
+    (let [inner (when (map? (get block "resource")) (get block "resource"))
+          data (or (get block "data") (get inner "blob"))]
+      (cond
+        (= "text" (get block "type")) (get block "text")
+        (string? (get inner "text")) (get inner "text")
+        :else (str "[" (join [(shown (get block "type"))
+                              (shown (or (get block "mimeType") (get inner "mimeType")))
+                              (shown (or (get block "uri") (get inner "uri")))
+                              (when (string? data) (byte-size (quot (* 3 (count data)) 4)))])
+                   "]")))))
+
+(defn- mcp-call-text
+  "An MCP tool answer: the text of its content, an error marked."
+  [value]
+  (let [blocks (when (sequential? (get value "content")) (get value "content"))
+        text (str/join "\n" (remove str/blank? (map mcp-block blocks)))
+        text (cond
+               (not (str/blank? text)) text
+               (contains? value "structured_content")
+               (json/generate-string (get value "structured_content"))
+               :else "(no content)")]
+    (if (true? (get value "is_error")) (str "error: " text) text)))
+
+(defn- mcp-prompt-text
+  "An MCP prompt: its description, then its messages."
+  [value]
+  (not-empty (str/join "\n" (keep shown [(some-> (get value "description") shown head-line)
+                                          (get value "text")]))))
+
+(def ^:private ops
+  "The short print of an MCP answer, keyed by its op. The op, not the tool
+   name, picks it, so a server tool named like a Vis verb keeps its print."
+  {"mcp/call" mcp-call-text "mcp/prompt" mcp-prompt-text})
+
 (defn text
   "The short print of a tool result, or nil for any other value."
   [tool value]
   (when (string? tool)
     (let [tool (verb tool)
-          short (or (language-text tool value)
-                    (when-let [render (get renderers tool)] (render value)))]
+          op (when (map? value) (get ops (get value "op")))
+          short (if op
+                  (op value)
+                  (or (language-text tool value)
+                      (when-let [render (get renderers tool)] (render value))))]
       (when short (not-empty (limited short))))))
 
 (defn hint

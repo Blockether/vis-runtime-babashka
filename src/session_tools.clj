@@ -244,6 +244,19 @@
     (wire/fail! (get error "kind") (get error "message"))
     (or (get-in v ["__vis_page__" "text"]) (when (get v "__vis_display__") (get v "value")) v)))
 
+(defn- read-attachment
+  "Read one attachment as bytes. A large read comes in chunks: each answer names
+   the cursor of the next one, and the last answer is the plain base64 rest."
+  [peer revision id args]
+  (loop [args args parts []]
+    (let [value (service-result @(invoke! peer revision id args))]
+      (if (and (map? value) (contains? value "__vis_attachment_next__"))
+        (recur {"target" {"__vis_attachment_next__" (get value "__vis_attachment_next__")}}
+               (conj parts (get value "data")))
+        (if (string? value)
+          (.decode (java.util.Base64/getDecoder) ^String (apply str (conj parts value)))
+          value)))))
+
 (defn configure!
   [{:keys [guest bindings spaces has-shell] :as peer} revision new-context tools]
   (let [root-paths (context/roots new-context)
@@ -271,8 +284,12 @@
       (let [space-ns (or (find-ns space) (create-ns space))
             v (intern space-ns member
                       (or (:fn tool)
-                          (if (str/starts-with? id "session.")
+                          (cond
+                            (= id "session.read_attachment")
+                            (fn [& args] (read-attachment peer revision id (normalize params args)))
+                            (str/starts-with? id "session.")
                             (fn [& args] (service-result @(invoke! peer revision id (service-args id params args facts))))
+                            :else
                             (fn [& args] (invoke! peer revision id (normalize params args))))))]
         (when doc (alter-meta! v assoc :doc doc))
         (swap! spaces conj space)))

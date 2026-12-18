@@ -771,6 +771,33 @@
           (expect (= (str "abc · running · Build" (System/lineSeparator)) (:text (receive! host))))
           (expect (= "ok" (get-in (receive! host) [:value :status]))))))
 
+  (it "reads an attachment in chunks as bytes and prints an MCP answer short"
+      (with-peer
+        (fn [host]
+          (hello! host)
+          (configure-shell! host 2 1
+                            [{:id "session.read_attachment" :path ["session" "read_attachment"]
+                              :params [{:name "target" :kind "positional_or_keyword" :required true}]}
+                             {:id "docs.publish" :path ["docs" "publish"]
+                              :params [{:name "q" :kind "positional_or_keyword" :required true}]}])
+          (eval! host 3 "(println (read-attachment \"wav\"))")
+          (let [first-call (receive! host)
+                cursor {:__vis_attachment_next__ (:id first-call)}]
+            (expect (= {:target "wav"} (:args first-call)))
+            (send! host {:id (:id first-call) :value (assoc cursor :data "YWJj")})
+            (let [second-call (receive! host)]
+              (expect (= {:target cursor} (:args second-call)))
+              (send! host {:id (:id second-call) :value "ZA=="})))
+          (expect (= (str "abcd" (System/lineSeparator)) (:text (receive! host))))
+          (expect (= "ok" (get-in (receive! host) [:value :status])))
+          (eval! host 4 "(println @(docs/publish \"x\"))")
+          (let [frame (receive! host)]
+            (send! host {:id (:id frame)
+                         :value {"op" "mcp/call" "server" "docs" "tool" "publish"
+                                 "content" [{"type" "text" "text" "found 2"}] "is_error" false}}))
+          (expect (= (str "found 2" (System/lineSeparator)) (:text (receive! host))))
+          (expect (= "ok" (get-in (receive! host) [:value :status]))))))
+
   (it "forwards list options and preserves the host page and reply shape"
       (with-peer
         (fn [host]

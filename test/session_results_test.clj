@@ -137,6 +137,26 @@
   {"value" "4950" "output" "" "error" "" "duration_ms" 3 "is_running" true
    "language" "python" "id" "demo"})
 
+(defdescribe mcp-and-bytes
+  (it "prints an MCP answer by its op, not by the tool name"
+      (let [answer {"op" "mcp/call" "server" "docs" "tool" "publish" "is_error" false
+                    "content" [{"type" "text" "text" "found 2"}
+                               {"type" "image" "mimeType" "image/png" "data" "AAAA"}
+                               {"type" "resource" "resource" {"uri" "note://1" "text" "body"}}]}]
+        (expect (= "found 2\n[image · image/png · 3 B]\nbody" (results/text "docs.publish" answer)))
+        (expect (= "error: boom" (results/text "docs.x" (assoc answer "is_error" true
+                                                               "content" [{"type" "text" "text" "boom"}]))))
+        (expect (= "{\"n\":1}" (results/text "docs.x" (assoc answer "content" [] "structured_content" {"n" 1}))))
+        (expect (= "Review a change\nuser: look at x"
+                   (results/text "docs.prompts.review"
+                                 {"op" "mcp/prompt" "description" "Review a change" "text" "user: look at x"})))))
+  (it "prints bytes as their text or their size"
+      (expect (= "hello\nworld" (pr-str (.getBytes "hello\nworld" "UTF-8"))))
+      (expect (= "<2 kB binary data>" (pr-str (byte-array 2048 (unchecked-byte 0xff)))))
+      (let [lines (str/split-lines (pr-str (.getBytes (str/join "\n" (range 50)) "UTF-8")))]
+        (expect (= 20 (count lines)))
+        (expect (str/starts-with? (last lines) "… 31 more lines, 139 B")))))
+
 (defdescribe other-tools
   (it "prints one line per hit, member or attachment"
       (expect (= "py.run_tests · Run tests" (results/text "apropos" hits)))

@@ -85,15 +85,17 @@
     (OutputStreamWriter. out StandardCharsets/UTF_8)))
 
 (defn- render [peer value]
-  (let [max-bytes (get @(:limits peer) "display_bytes")]
+  (let [max-bytes (get @(:limits peer) "display_bytes")
+        display #(wire/clip (binding [*print-level* 8 *print-length* 64] (pr-str value)) max-bytes)]
     (try
       (let [normalized (tools/json-value value max-bytes)
             _ (wire/encode! @(:json peer) normalized max-bytes false)]
         (cond-> {:value normalized}
           ;; Retain a small native rendering. Large strings need no second copy on the wire.
           (and (some? value) (not (string? value)))
-          (assoc :display (wire/clip (binding [*print-level* 8 *print-length* 64] (pr-str value)) max-bytes))))
-      (catch Exception _ {}))))
+          (assoc :display (display))))
+      ;; Bytes and other non-JSON values still show their print.
+      (catch Exception _ (try {:display (display)} (catch Exception _ {}))))))
 
 (defn- source-text! [{:keys [limits]} {:strs [text] :as source} stream]
   (case (set (keys source))
