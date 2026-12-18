@@ -85,15 +85,17 @@
         fields (if bulk? {:args_blob {:bytes (alength ^bytes raw) :sha256 (state/sha256 raw)}} {:args args})
         result (promise)
         ticket *ticket*
+        ;; A call past the pending limit waits for a reply to free a slot.
+        _ (while (locking lock
+                   (and ticket (identical? ticket @active) (nil? @(:interrupted ticket))
+                        (>= (count (remove realized? (vals @(:calls ticket))))
+                            (get @limits "pending_invokes"))))
+            (.take ^ArrayBlockingQueue (:updates ticket)))
         call (locking lock
                (when-not (and ticket (identical? ticket @active)
                               (identical? (:thread ticket) (Thread/currentThread))
                               (= revision (:revision ticket)) (nil? @(:interrupted ticket)))
                  (wire/fail! "stale_binding" "The tool does not belong to this eval and revision."))
-               (when (>= (count @(:calls ticket)) (get @limits "pending_invokes"))
-                 (wire/fail! "pending_limit" "Deref or cancel earlier calls first."))
-               (when (> (swap! (:invokes ticket) inc) (get @limits "invokes_per_eval"))
-                 (wire/fail! "invoke_limit" "Too many calls in this eval."))
                (let [id (reverse! peer (merge {:op "invoke" :eval (:id ticket) :revision revision :tool tool} fields)
                                   {:kind :invoke :result result :ticket ticket :tool tool})]
                  (swap! (:calls ticket) assoc id result)

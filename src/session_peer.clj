@@ -187,7 +187,7 @@
         ;; A started service thread may not be visible in the JVM snapshot yet.
         existing (into (set service-threads) (keys (Thread/getAllStackTraces)))
         ticket {:id id :revision revision :thread thread :interrupted (atom nil) :running (atom false)
-                :calls (atom {}) :updates (ArrayBlockingQueue. 1) :invokes (atom 0) :output (atom {:seq 0 :bytes 0 :truncated false})}
+                :calls (atom {}) :updates (ArrayBlockingQueue. 1) :output (atom {:seq 0 :bytes 0 :truncated false})}
         reap (wire/daemon "session-eval-reap"
                           #(try (.join ^Thread thread)
                                 (let [current (Thread/currentThread)
@@ -239,6 +239,8 @@
                              (catch Throwable _ (System/exit 1))))))
 
 (defn- hello! [{:keys [limits phase json] :as peer} {:strs [id protocol_version role features] offered "limits"}]
+  ;; Vis drops the per-eval call cap; a gateway that still offers it is not refused.
+  (let [offered (cond-> offered (map? offered) (dissoc "invokes_per_eval"))]
   (check! (and (= 2 protocol_version) (= "session" role)) "unsupported_protocol" "Use the session role with protocol version 2.")
   (check! (and (map? offered) (= (set (keys wire/ceilings)) (set (keys offered)))
                (every? (fn [[key limit]] (and (integer? limit) (<= 1 limit (get wire/ceilings key)))) offered)
@@ -250,7 +252,7 @@
     (reply! peer id {:protocol_version 2 :role "session" :codec state/codec :features [] :limits selected})
     (reset! limits selected)
     (reset! json (wire/strict-factory (get selected "depth")))
-    (swap! phase assoc :hello true)))
+    (swap! phase assoc :hello true))))
 
 (def ^:private shapes
   {"hello" #{"role" "protocol_version" "limits" "features"}

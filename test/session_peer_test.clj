@@ -12,7 +12,7 @@
 
 (def limits
   {:frame_bytes 20971520 :depth 64 :source_inline_bytes 65536 :source_bytes 4194304
-   :args_bytes 1048576 :tool_result_bytes 1048576 :pending_invokes 16 :invokes_per_eval 4096
+   :args_bytes 1048576 :tool_result_bytes 1048576 :pending_invokes 16
    :metadata_bytes 65536 :display_bytes 65536 :state_bytes 268435456
    :output_bytes 8388608 :output_events 2048 :output_event_bytes 16384
    :pending_output_bytes 2097152 :inbound_work_bytes 33554432})
@@ -222,6 +222,20 @@
               (send! host {:id id :value_blob {:bytes (alength result) :sha256 (digest result)}})
               (write-bulk! host id result)
               (expect (= 70000 (get-in (receive! host) [:value :value]))))))))
+
+  (it "queues calls past the pending limit until a reply frees a slot"
+      (with-peer
+        (fn [host]
+          (hello! host)
+          (configure! host)
+          (eval! host 3 "(apply vis/gather (map #(demo/echo (str %)) (range 20)))")
+          (let [first-calls (vec (repeatedly 16 #(receive! host)))]
+            (expect (every? #(= "invoke" (:op %)) first-calls))
+            (doseq [{:keys [id args]} first-calls] (send! host {:id id :value (:word args)}))
+            (doseq [{:keys [id args op]} (repeatedly 4 #(receive! host))]
+              (expect (= "invoke" op))
+              (send! host {:id id :value (:word args)})))
+          (expect (= (mapv str (range 20)) (get-in (receive! host) [:value :value]))))))
 
   (it "installs tools, runs eager calls in parallel, and fences both output streams"
       (with-peer
