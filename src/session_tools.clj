@@ -239,10 +239,20 @@
     ("session.doc" "session.apropos") (normalize params (cons facts args))
     (normalize params args)))
 
-(defn- service-result [v]
-  (if-let [error (get v "__vis_file_error__")]
-    (wire/fail! (get error "kind") (get error "message"))
-    (or (get-in v ["__vis_page__" "text"]) (when (get v "__vis_display__") (get v "value")) v)))
+(defn- service-result
+  "Decode the contract envelopes at any depth. No reserved key reaches the guest."
+  [v]
+  (cond (vector? v) (mapv service-result v)
+        (not (map? v)) v
+        (contains? v "__vis_file_error__")
+        (let [error (get v "__vis_file_error__")]
+          (wire/fail! (get error "kind") (get error "message")))
+        (contains? v "__vis_bytes__") (.decode (java.util.Base64/getDecoder) ^String (get v "__vis_bytes__"))
+        (contains? v "__vis_page__") (get-in v ["__vis_page__" "text"])
+        (contains? v "__vis_print__") (do (when-some [text (get v "__vis_print__")] (println text))
+                                          (service-result (get v "value")))
+        (contains? v "__vis_display__") (service-result (get v "value"))
+        :else (update-vals v service-result)))
 
 (defn- read-attachment
   "Read one attachment as bytes. A large read comes in chunks: each answer names
@@ -253,9 +263,9 @@
       (if (and (map? value) (contains? value "__vis_attachment_next__"))
         (recur {"target" {"__vis_attachment_next__" (get value "__vis_attachment_next__")}}
                (conj parts (get value "data")))
-        (if (string? value)
-          (.decode (java.util.Base64/getDecoder) ^String (apply str (conj parts value)))
-          value)))))
+        (cond (string? value) (.decode (java.util.Base64/getDecoder) ^String (apply str (conj parts value)))
+              (bytes? value) value
+              :else value)))))
 
 (defn configure!
   [{:keys [guest bindings spaces has-shell] :as peer} revision new-context tools]

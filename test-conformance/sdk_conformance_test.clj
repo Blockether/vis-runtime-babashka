@@ -222,3 +222,21 @@
         (expect (seq exchanges))
         (doseq [exchange exchanges] (bound! exchange))
         (println "Host-bound gateway exchanges:" (count exchanges)))))
+
+(defn- wire-bytes [value]
+  (cond (bytes? value) {"__vis_bytes__" (.encodeToString (Base64/getEncoder) ^bytes value)}
+        (map? value) (update-vals value wire-bytes)
+        (vector? value) (mapv wire-bytes value)
+        :else value))
+
+(defdescribe guest-envelopes
+  (it "decodes every contract envelope at any depth"
+      (let [decode @(requiring-resolve 'session-tools/service-result)]
+        (doseq [{:strs [name reply value printed error]} (get (contract "fixtures/guest-envelopes.json") "cases")]
+          (if error
+            (let [thrown (try (decode reply) nil (catch clojure.lang.ExceptionInfo e e))]
+              (expect (= [(get error "kind") (get error "message")]
+                         [(:code (ex-data thrown)) (ex-message thrown)]) name))
+            (let [out (java.io.StringWriter.)
+                  result (binding [*out* out] (decode reply))]
+              (expect (= [value printed] [(wire-bytes result) (str out)]) name)))))))
