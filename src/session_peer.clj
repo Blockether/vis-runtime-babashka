@@ -283,7 +283,7 @@
           "hello" (hello! peer frame)
           "configure" (do (check! (and (wire/id? revision) (> revision (or configured 0)) (map? context) (vector? tools))
                                    "invalid_configure" "Give a fresh revision, context and tools.")
-                          (wire/encode! @json (select-keys frame ["context" "tools"]) (get @limits "metadata_bytes") false)
+                          (wire/encode! @json (select-keys frame ["context" "tools"]) (get @limits "configure_bytes") false)
                           (tools/configure! peer revision context tools)
                           (swap! phase assoc :configured revision)
                           (reply! peer id {}))

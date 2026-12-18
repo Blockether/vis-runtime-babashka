@@ -13,7 +13,7 @@
 (def limits
   {:frame_bytes 20971520 :depth 64 :source_inline_bytes 65536 :source_bytes 4194304
    :args_bytes 1048576 :tool_result_bytes 1048576 :pending_invokes 16
-   :metadata_bytes 65536 :display_bytes 65536 :state_bytes 268435456
+   :metadata_bytes 65536 :configure_bytes 262144 :display_bytes 65536 :state_bytes 268435456
    :output_bytes 8388608 :output_events 2048 :output_event_bytes 16384
    :pending_output_bytes 2097152 :inbound_work_bytes 33554432})
 
@@ -222,6 +222,25 @@
               (send! host {:id id :value_blob {:bytes (alength result) :sha256 (digest result)}})
               (write-bulk! host id result)
               (expect (= 70000 (get-in (receive! host) [:value :value]))))))))
+
+  (it "binds MCP tools natively past the metadata limit"
+      (with-peer
+        (fn [host]
+          (hello! host)
+          (let [doc (str "Fetch messages.\n\n" (apply str (repeat 2000 "x")))
+                tools (conj (vec (for [n (range 60)]
+                                   {:id (str "imcp.tool_" n) :path ["imcp" (str "tool_" n)]
+                                    :params [] :doc doc}))
+                            {:id "imcp.messages_fetch" :path ["imcp" "messages_fetch"] :doc doc
+                             :params [{:name "chat" :kind "positional_or_keyword" :required true}]})]
+            (expect (= {:id 2 :value {}}
+                       (exchange! host {:id 2 :op "configure" :revision 1
+                                        :context {"cwd" "/test"} :tools tools}))))
+          (eval! host 3 "@(imcp/messages_fetch \"c1\")")
+          (let [{:keys [id tool args]} (receive! host)]
+            (expect (= ["imcp.messages_fetch" {:chat "c1"}] [tool args]))
+            (send! host {:id id :value "ok"}))
+          (expect (= "ok" (get-in (receive! host) [:value :value]))))))
 
   (it "queues calls past the pending limit until a reply frees a slot"
       (with-peer
