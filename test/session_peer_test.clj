@@ -43,12 +43,18 @@
          opts (cond-> {:dir (str dir) :err :string}
                 home (assoc :extra-env {"HOME" home-root "USERPROFILE" home-root}))]
      (try (let [worker (process/process argv opts)]
-            (try (with-open [in (BufferedInputStream. (:out worker)) out (:in worker)]
-                   (test! (cond-> {:out out :in in} home (assoc :home home-root))))
-                 (catch Throwable e
-                   (when-let [exit (deref worker 50 nil)] (println (:err exit)))
-                   (throw e))
-                 (finally (process/destroy-tree worker) @worker)))
+            (with-open [in (BufferedInputStream. (:out worker))]
+              (try (with-open [out (:in worker)]
+                     (test! (cond-> {:out out :in in} home (assoc :home home-root))))
+                   (catch Throwable e
+                     (when-let [exit (deref worker 500 nil)]
+                       (prn :peer-exit (:exit exit) :stderr (:err exit)))
+                     (throw e))
+                   (finally
+                     ;; EOF lets a healthy peer exit before we close its read pipe.
+                     (when-not (deref worker 1000 nil)
+                       (process/destroy-tree worker)
+                       @worker)))))
           (finally (fs/delete-tree dir))))))
 
 (defn- send-raw! [^OutputStream out ^bytes raw]
