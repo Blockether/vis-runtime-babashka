@@ -30,9 +30,10 @@ sources=(vis.clj bb.edn package_tool.clj extension_worker.clj extension_bindings
 for source in "${sources[@]}"; do
   cp "$root/src/$source" "$scratch/package/"
 done
+cp "$root/vis-tests.json" "$scratch/package/"
 cp "$root/vis-runtime.json" "$scratch/package/"
 cp -R "$root/src/vis" "$scratch/package/vis"
-files=(LICENSE vis-runtime.json "${sources[@]}")
+files=(LICENSE vis-runtime.json vis-tests.json "${sources[@]}")
 while IFS= read -r source; do
   files+=("${source#./}")
 done < <(cd "$scratch/package" && find ./vis -type f | LC_ALL=C sort)

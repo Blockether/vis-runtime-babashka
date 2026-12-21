@@ -13,6 +13,31 @@ On the release or beta track, run `vis-agent update` to install the runtime adap
 Install Babashka 1.12.214 or later so `bb` is on `PATH`. The adapter does not
 include the interpreter.
 
+A Babashka runtime that does not bundle `bb` needs it on the gateway machine. On macOS, install
+it with `brew install borkdude/brew/babashka`. On Windows, use `scoop install babashka` or
+`winget install Babashka.Babashka`. On Linux, see [Babashka](https://babashka.org).
+To choose a specific executable, set its absolute path in `~/.vis/config.yml`:
+
+```yaml
+runtime_settings:
+  bb:
+    interpreter: /opt/homebrew/bin/bb
+```
+
+This setting is machine-only. Without it, Vis tries `PATH` first. On macOS and Linux it then
+tries `/opt/homebrew/bin`, `/usr/local/bin` and `~/.local/bin`. On Windows it checks the Scoop and
+WinGet install locations. Vis skips versions older than the runtime package requires. Run
+`vis-agent doctor` with the Babashka runtime selected to see the version and path. Replacing
+`bb` with a different version requires a new approval for extensions that use it.
+
+## Inspect a project tool
+
+Use `@(py/repl_status {:cwd "."})` for one call or
+`(gather (py/repl_status) (rs/repl_status))` for two independent calls.
+Run `(clojure.repl/source rs/check)` to read a tool signature and its help.
+The generated form uses `...` for the host implementation.
+Read `(get vis/ctx "budget")` for the current context budget.
+
 ## Select the session runtime
 
 Run `vis-agent set runtime babashka` to set the machine default in `~/.vis/state.yml`. Run

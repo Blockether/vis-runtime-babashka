@@ -40,11 +40,16 @@
 
   (it "names a bound verb in every guide"
       (let [guides (get-in (descriptor) [:session :presentation :guides])
+            project (:project guides)
+            fields (concat (vals (dissoc guides :project)) (vals project))
             text (fn [key] (get guides key))]
+        (expect (= "/" (:separator project)))
+        (expect (str/includes? (:example project) "@({name} "))
+        (expect (str/includes? (:usage project) "(gather "))
         (expect (<= 4 (count guides) 8))
-        (expect (every? #(<= 1 (count %) 4096) (vals guides)))
-        (expect (every? #(not (str/includes? % "fold-session")) (vals guides)))
-        (expect (every? #(not (re-find #"vis/[a-z]+_[a-z]" %)) (vals guides)))
+        (expect (every? #(<= 1 (count %) 4096) fields))
+        (expect (every? #(not (str/includes? % "fold-session")) fields))
+        (expect (every? #(not (re-find #"vis/[a-z]+_[a-z]" %)) fields))
         (expect (str/includes? (text :history) "(read-session "))
         (expect (str/includes? (text :history) ":view \"blocks\""))
         (expect (str/includes? (text :council_lead) "(council/run "))

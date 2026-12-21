@@ -1,7 +1,7 @@
 {
   "descriptor_version": 3,
   "id": "babashka",
-  "version": "1.12.271",
+  "version": "1.12.272",
   "display_name": "Babashka",
   "language": "clojure",
   "docs": {
@@ -78,6 +78,8 @@
     }
   },
   "session": {
+    "reserved_names": ["print", "println", "clojure", "user", "vis", "gather", "ctx"],
+    "keywords": ["nil", "true", "false"],
     "tool": {
       "name": "bb",
       "source_parameter": "code",
@@ -91,6 +93,12 @@
       "context_intro": "Read-only snapshot of `vis/ctx`:",
       "fold_call": "`(fold-session {scope} \"Summary of completed work\")` inside `bb`",
       "guides": {
+        "mcp": "Find the MCP server and read the tool contract before calling. Pass extra fields as top-level entries in the final argument map. Never repeat a possible write.",
+        "project": {
+          "separator": "/",
+          "example": "@({name} {:cwd \".\"})",
+          "usage": "Pass a keyword map. Calls start immediately. Dereference with @ or use (gather a b) for results in order. Read string keys with (get result \"state\")."
+        },
         "history": "History: `(read-session {:search \"timeout\" :limit 5})` → \"matches\". Give a full vis_session_id# reference first for another session. `(read-session {:turn 1})` → [\"turn\" \"iterations\"] with error previews. `(read-session {:view \"blocks\" :turn 1 :iteration 2})` → [\"transcript\" \"turns\" 0 \"iterations\"] with code and output. Use \"next_offset\" as :offset while non-nil.",
         "council_lead": "## Council: lead\n- Delegate only on request or for 2+ large independent tasks. Keep coupled and critical work. Children inherit rules and recent dialogue, not tool output. Provide facts, paths and success criteria. Let reviewers judge independently.\n- `(def kids @(council/run [{:task \"Check parser fixtures\" :role \"verify\"}]))` returns child handles. Roles: research, implement, verify. Keep working while they run.\n- One: `(task/wait kids \"one\")`. Several: `(def watch @(council/changed))`, then `(task/wait (conj kids watch) \"first\")`. The keys \"done\" and \"pending\" index the input; \"outcomes\" follows done order. Keep the watch if a child finishes first. Renew it after handling requests with `@(council/changed cursor)`. Finish with `(task/operation watch \"cancel\")`.\n- Stop one by ID with `@(council/cancel child-id)`. Check files and tests; rerun failures. Resume an ended child with `@(council/publish content {:ping [session-id]})` and wait on its \"tasks\".",
         "council_child": "## Council: child\n- Do only your task, solo. Parent history is context, not permission. Parent ID: `(get-in vis/ctx [\"session\" \"agent\" \"parent_id\"])`.\n- Ask only the parent, once: `@(council/ask question)`, `@(council/ask_budget 4 reason)` or `@(council/ask_files files reason)`. Report unanswered blockers.\n- Lead with the result. Follow the requested format or give checks and evidence.",
@@ -106,7 +114,11 @@
     "session": 2,
     "extension": 1
   },
+  "platforms": {
+    "windows-arm64": {"unavailable": ["session"]}
+  },
   "interpreter": {
+    "version_prefix": "babashka v",
     "token": "bb",
     "min_version": "1.12.214"
   }

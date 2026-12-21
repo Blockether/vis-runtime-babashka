@@ -8,6 +8,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 FILES = {
     "LICENSE": "LICENSE",
+    "vis-tests.json": "vis-tests.json",
     "vis-runtime.json": "vis-runtime.json",
     **{
         name: f"src/{name}"
@@ -41,7 +42,17 @@ def check_descriptor():
     assert "protocol_version" not in descriptor
     assert descriptor["roles"] == ["extension", "session"]
     assert descriptor["protocols"] == {"session": 2, "extension": 1}
-    assert descriptor["interpreter"] == {"token": "bb", "min_version": "1.12.214"}
+    assert descriptor["interpreter"] == {"token": "bb", "min_version": "1.12.214", "version_prefix": "babashka v"}
+    assert "session" in descriptor["platforms"]["windows-arm64"]["unavailable"]
+    assert descriptor["session"]["presentation"]["guides"]["project"]["separator"] == "/"
+    probes = json.loads((ROOT / "vis-tests.json").read_text())
+    assert "expand-home" in probes["home"]
+    version, *archives = (ROOT / "release.lock").read_text().splitlines()
+    for row in archives:
+        tag, suffix, digest = row.split()
+        artifact = probes["archives"][tag]
+        assert artifact["url"].endswith(f"/v{version.split()[0]}/babashka-{version.split()[0]}-{suffix}")
+        assert artifact["sha256"] == digest
     assert all(command[0] == "${bb}" for command in descriptor["commands"].values())
     assert descriptor["commands"]["session"] == [
         "${bb}",
