@@ -178,13 +178,20 @@
   (when reply
     (reverse-reply! peer {"id" reply "value" (wire/parse-value! @json (wire/decode (state/read-blob! stream)))})))
 
-(defn- argument-name [known open? k]
-  (when-let [key (cond (string? k) k (keyword? k) (subs (str k) 1))]
-    (if (or open? (contains? known key)) key (str/replace key "-" "_"))))
+(defn- wire-name [k]
+  (cond (string? k) k (keyword? k) (subs (str k) 1)))
 
-(defn- named [known open? m]
+(defn- argument-name [known aliases k]
+  (when-let [key (wire-name k)]
+    (let [alias (str/replace key "-" "_")]
+      (cond (contains? known key) key
+            (nil? aliases) alias
+            (and (keyword? k) (contains? aliases alias)) alias
+            :else key))))
+
+(defn- named [known aliases m]
   (reduce-kv (fn [out k v]
-               (let [key (or (argument-name known open? k)
+               (let [key (or (argument-name known aliases k)
                              (wire/fail! "invalid_args" "Use names in the keyword map."))]
                  (when (contains? out key) (wire/fail! "invalid_args" "A named argument appears twice."))
                  (assoc out key v))) {} m))
@@ -195,10 +202,16 @@
         known (into #{} (map #(get % "name")) params)
         tail (last args)
         supplied (dec (count args))
+        ;; Open schemas keep literal wire keys. Alias only unfilled parameters.
+        aliases (when (and open? (map? tail))
+                  (let [available (into #{} (keep #(when-not (= "var_keyword" (get % "kind"))
+                                                      (get % "name"))) params)]
+                    (reduce disj available (concat (map wire-name (keys tail))
+                                                   (map #(get % "name") (take supplied positionals))))))
         ;; Inspect keys without changing or validating a possible positional map.
         options? (and (map? tail)
                       (or (>= supplied (count positionals))
-                          (let [names (map #(argument-name known open? %) (keys tail))]
+                          (let [names (map #(argument-name known aliases %) (keys tail))]
                             (if open?
                               (and (every? some? names)
                                    (every? (set names)
@@ -207,7 +220,7 @@
                               (and (seq names) (every? known names))))))
         values (if options? (butlast args) args)
         extra (drop (count positionals) values)
-        kwargs (if options? (named known open? tail) {})
+        kwargs (if options? (named known aliases tail) {})
         pairs (map #(vector (get %1 "name") %2) positionals values)]
     (when (and (seq extra) (not vararg)) (wire/fail! "invalid_args" "Too many positional arguments."))
     (reduce (fn [m [k v]]

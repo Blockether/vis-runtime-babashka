@@ -1009,6 +1009,17 @@
 )
 
 (defdescribe argument-maps
+  (it "aliases only unambiguous keyword names in open schemas"
+      (let [params [{"name" "page_size" "kind" "positional_or_keyword" "required" true}
+                    {"name" "extra" "kind" "var_keyword" "required" false}]
+            optional (assoc-in params [0 "required"] false)
+            both {"page_size" 1 "page-size" 2}]
+        (expect (= {"page_size" 5} (#'tools/normalize params [{:page-size 5}] true)))
+        (expect (= {"page_size" 5} (#'tools/normalize optional [{:page-size 5}] true)))
+        (expect (= {"page-size" 5} (#'tools/normalize optional [{"page-size" 5}] true)))
+        (doseq [args [[both] [{:page_size 1 :page-size 2}] [{"page_size" 1 :page-size 2}]
+                      [{:page_size 1 "page-size" 2}] [1 {:page-size 2}]]]
+          (expect (= both (#'tools/normalize params args true))))))
   (it "does not validate positional data as option names"
       (let [params [{"name" "word" "kind" "positional_or_keyword" "required" true}]]
         (doseq [data [{1 "x"} {"a-b" 1 "a_b" 2}]]

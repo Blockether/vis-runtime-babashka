@@ -1,7 +1,7 @@
 {
   "descriptor_version": 3,
   "id": "babashka",
-  "version": "1.12.274",
+  "version": "1.12.275",
   "display_name": "Babashka",
   "language": "clojure",
   "docs": {
@@ -93,7 +93,7 @@
       "context_intro": "Read-only snapshot of `vis/ctx`:",
       "fold_call": "`(fold-session {scope} \"Summary of completed work\")` inside `bb`",
       "guides": {
-        "mcp": "Find the MCP server and read the tool contract before calling. Pass extra fields as top-level entries in the final argument map. Never repeat a possible write.",
+        "mcp": "Find the MCP server and read the tool contract before calling. Pass extra fields as top-level entries in the final argument map. In open schemas, string keys are literal. A keyword like :page-size can fill an unset page_size parameter. Never repeat a possible write.",
         "project": {
           "separator": "/",
           "example": "@({name} {:cwd \".\"})",
