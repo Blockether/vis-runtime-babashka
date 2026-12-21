@@ -284,7 +284,7 @@
           head (join [(when (integer? id) (str "#" id))
                       (when (and (integer? thread) (pos? thread)) (str "thread " thread))
                       (or (shown (field value "title"))
-                          (head-line (shown (field value "content"))))
+                          (some-> (field value "content") shown head-line))
                       (when (sequential? targets) (str (count targets) " pinged"))])]
       (not-empty head))))
 
@@ -356,7 +356,7 @@
       "lint_code" (when (and (contains? value "diagnostics") (contains? value "files"))
                     (lint-text value))
       "check_syntax" (when (contains? value "diagnostics") (syntax-text value))
-      "format_code" (when (and (contains? value "changed") (contains? value "unchanged"))
+      "format_code" (when (and (sequential? (get value "changed")) (sequential? (get value "unchanged")))
                       (format-text value))
       nil)))
 
@@ -417,26 +417,42 @@
    name, picks it, so a server tool named like a Vis verb keeps its print."
   {"mcp/call" mcp-call-text "mcp/prompt" mcp-prompt-text})
 
+(defn- project-fields [operation]
+  (case operation
+    ("check" "check_syntax" "lint_code") ["files" "diagnostics"]
+    "run_tests" ["total" "passed"]
+    "build" ["is_built" "artifacts"]
+    ("format" "format_code") ["changed" "unchanged"]
+    "workspace" ["root" "packages"]
+    "repl_eval" ["id" "value" "is_running"]
+    (when (str/starts-with? operation "repl_") ["id" "state"])))
+
 (defn- project-text [tool value]
   (when (and (map? value)
-             (re-matches #"(?:py|rs|js|clj)\.(?:check|format|build|workspace|run_tests|repl_\w+)" tool)
              (string? (get value "text"))
-             (some #(contains? value %) ["language" "packages" "changed" "diagnostics"
-                                         "is_built" "passed" "state" "is_running"]))
-    (get value "text")))
+             (not (str/starts-with? tool "session."))
+             (not (contains? ops (get value "op"))))
+    (when-let [fields (project-fields (str/lower-case (verb tool)))]
+      (let [language (get value "language")]
+        (when (or (and (string? language) (seq language))
+                  (every? #(contains? value %) fields))
+          (get value "text"))))))
 
 (defn text
   "The short print of a tool result, or nil for any other value."
   [tool value]
-  (when (string? tool)
-    (or (project-text tool value)
-        (let [tool (verb tool)
-              op (when (map? value) (get ops (get value "op")))
-              short (if op
-                      (op value)
-                      (or (language-text tool value)
-                          (when-let [render (get renderers tool)] (render value))))]
-          (when short (not-empty (limited short)))))))
+  ;; A shared verb does not guarantee a shared result schema.
+  (try
+    (when (string? tool)
+      (or (project-text tool value)
+          (let [tool (verb tool)
+                op (when (map? value) (get ops (get value "op")))
+                short (if op
+                        (op value)
+                        (or (language-text tool value)
+                            (when-let [render (get renderers tool)] (render value))))]
+            (when short (not-empty (limited short))))))
+    (catch Exception _ nil)))
 
 (defn hint
   "Mark a tool result so that a print shows the short text. The value keeps every

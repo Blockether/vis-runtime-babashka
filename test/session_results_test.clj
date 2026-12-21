@@ -83,12 +83,12 @@
       (expect (= "128 passed · 1.84s" (str (results/hint "run_tests" report))))
       (expect (= "[128 passed · 1.84s 3 errors · 41 files]"
                  (printed [(results/hint "run_tests" report) (results/hint "lint_code" lint-report)])))
-      (expect (= (str "128 passed · 1.84s\n"
+      (expect (= (str "128 passed · 1.84s" (System/lineSeparator)
                       "3 errors · 41 files\n"
                       "error F401 os imported but unused ×3\n"
                       "  src/users.py:12:1\n"
                       "  src/api.py:8:1\n"
-                      "  src/auth.py:24:1\n")
+                      "  src/auth.py:24:1" (System/lineSeparator))
                  (with-out-str (println (results/hint "run_tests" report))
                                (println (results/hint "lint_code" lint-report))))))
 
@@ -287,6 +287,16 @@
             (expect (= text (results/text tool value))))))))
 
 (defdescribe project-summaries
+  (it "recognizes SDK fields across aliases and skips unrelated answers"
+      (doseq [[tool value] [["java.check" {"files" 1 "diagnostics" []}]
+                            ["rust.workspace" {"root" "." "packages" []}]
+                            ["go.run_tests" report]
+                            ["zig.build" {"language" "zig"}]
+                            ["lua.repl_eval" {"id" 1 "value" 42 "is_running" true}]]]
+        (expect (= "SDK text" (results/text tool (assoc value "text" "SDK text")))))
+      (expect (nil? (results/text "server.check" {"text" "raw" "diagnostics" []})))
+      (expect (nil? (results/text "server.other" {"text" "raw" "language" "zig"}))))
+
   (it "prints SDK text unchanged and keeps the fields"
       (doseq [[tool value] [["rs.check" {"diagnostics" [] "files" 1}]
                             ["rs.workspace" {"root" "." "packages" []}]
@@ -297,3 +307,11 @@
               result (results/hint tool raw)]
           (expect (= "summary" (printed result)))
           (expect (= raw result))))))
+
+(defdescribe unrelated-results
+  (it "keeps arbitrary data when the tool happens to share a renderer name"
+      (doseq [[tool value] [["blog.publish" {"url" "https://x"}]
+                            ["x.format_code" {"changed" true "unchanged" false}]
+                            ["x.run_tests" {"passed" 1 "failures" true}]]]
+        (expect (nil? (results/text tool value)))
+        (expect (identical? value (results/hint tool value))))))

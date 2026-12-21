@@ -2,6 +2,7 @@
   (:require [babashka.fs :as fs]
             [babashka.process :as process]
             [cheshire.core :as json]
+            [session-tools :as tools]
             [clojure.string :as str]
             [lazytest.core :refer [defdescribe expect it]])
   (:import [java.io BufferedInputStream ByteArrayOutputStream OutputStream]
@@ -20,8 +21,8 @@
 (def codec {:id "vis-babashka-data" :version 1})
 (def chunk-bytes 65536)
 
-(defn- awaited! [task]
-  (try (let [value (deref task 2500 ::timeout)]
+(defn- awaited! [task & [timeout]]
+  (try (let [value (deref task (or timeout 2500) ::timeout)]
          (when (= ::timeout value) (throw (ex-info "Peer timed out." {})))
          value)
        (finally (future-cancel task))))
@@ -58,9 +59,12 @@
   (when-let [path (System/getenv "VIS_SESSION_TEST_FRAMES")]
     (spit path (str (json/generate-string [(str "runtime-session/" definition) frame]) "\n") :append true)))
 
-(defn- send! [{:keys [out]} frame]
-  (record! (or (:op frame) (cond (:error frame) "error_reply" (:value_blob frame) "invoke_blob_reply" :else "success_reply")) frame)
+(defn- send-frame! [{:keys [out]} frame]
   (send-raw! out (.getBytes (str (json/generate-string frame) "\n") StandardCharsets/UTF_8)))
+
+(defn- send! [host frame]
+  (record! (or (:op frame) (cond (:error frame) "error_reply" (:value_blob frame) "invoke_blob_reply" :else "success_reply")) frame)
+  (send-frame! host frame))
 
 (defn- read-raw! [^BufferedInputStream in]
   (let [first (.read in)]
@@ -79,8 +83,8 @@
                         (neg? b) (throw (ex-info "Incomplete control frame." {}))
                         :else (do (.write raw b) (recur)))))))))
 
-(defn- receive! [{:keys [in]}]
-  (when-let [line (awaited! (future (read-raw! in)))]
+(defn- receive! [{:keys [in startup]}]
+  (when-let [line (awaited! (future (read-raw! in)) (when startup 10000))]
     (let [{:keys [op event error value] :as frame} (json/parse-string-strict line true)]
       (record! (or op event (cond error "error_reply"
                                   (:status value) "eval_reply"
@@ -95,7 +99,8 @@
   (receive! host))
 
 (defn- hello! [host & [overrides]]
-  (let [reply (exchange! host {:id 1 :op "hello" :role "session" :protocol_version 2
+  ;; A cold interpreter can take longer than a request under CPU pressure.
+  (let [reply (exchange! (assoc host :startup true) {:id 1 :op "hello" :role "session" :protocol_version 2
                                :limits (merge limits overrides) :features ["unknown"]})]
     (expect (= 2 (get-in reply [:value :protocol_version])))
     (expect (= codec (get-in reply [:value :codec])))
@@ -156,6 +161,21 @@
         (expect (not-any? #{"session"} (get-in descriptor [:platforms :windows-x64 :unavailable]))))))
 
 (defdescribe session-peer
+  (it "preserves hyphenated MCP keys alongside underscored parameters"
+      (with-peer
+        (fn [host]
+          (hello! host)
+          (let [tool {:id "server.list" :path ["server" "list_items"]
+                      :params [{:name "page_size" :kind "positional_or_keyword" :required true}
+                               {:name "extra" :kind "var_keyword" :required false}]}]
+            (expect (= {} (:value (exchange! host {:id 2 :op "configure" :revision 1
+                                                   :context {"cwd" "/test"} :tools [tool]})))))
+          (eval! host 3 "@(server/list_items {:page_size 5 \"page-size\" 10 :sort-by \"name\"})")
+          (let [{:keys [id args]} (receive! host)]
+            (expect (= {:page_size 5 :page-size 10 :sort-by "name"} args))
+            (send! host {:id id :value "ok"}))
+          (expect (= "ok" (get-in (receive! host) [:value :value]))))))
+
   (it "keeps positional arguments before rest arguments and a final option map"
       (with-peer
         (fn [host]
@@ -459,7 +479,7 @@
       (let [probe (str (fs/create-temp-file {:prefix "vis-bb-probe-"}))
             source (str "(import java.time.Instant) (require '[clojure.string :as str]) "
                         "(defn shout [s] (str/upper-case s)) "
-                        "(def launched (do (spit \"" probe "\" \"one\" :append true) :ready)) nil")
+                        "(def launched (do (spit " (pr-str probe) " \"one\" :append true) :ready)) nil")
             raw (with-peer
                   (fn [host]
                     (hello! host)
@@ -479,7 +499,7 @@
                          :source {:bytes (alength ^bytes raw) :sha256 (digest raw)}})
             (write-bulk! host 3 raw)
             (expect (= {:id 3 :value {}} (receive! host)))
-            (eval! host 4 (str "[(shout \"ok\") (str Instant) launched (slurp \"" probe "\")]"))
+            (eval! host 4 (str "[(shout \"ok\") (str Instant) launched (slurp " (pr-str probe) ")]"))
             (expect (= ["OK" "class java.time.Instant" "ready" "one"] (get-in (receive! host) [:value :value])))))))
 
   (it "skips a helper that needs an unsaved value and keeps the session usable"
@@ -523,9 +543,9 @@
       (with-peer
         (fn [host]
           (hello! host)
-          (let [context {"session" {"id" "example" "root" "private" "extra" true}
-                         "future" [1 2] "cwd" "/private"
-                         "filesystem" {"project" {"path" "/project" "extra" 42}
+          (let [context {"session" {"id" "example" "root" "project"}
+                         "apps" {} "shells" {} "extensions" {"example" {"future" [1 2]}}
+                         "filesystem" {"project" {"path" "/project" "description" "Checkout"}
                                        "lib" {"path" "/lib"}
                                        "private" {"path" "/private"}}
                          "access" {"filesystem" {"project" "read-write" "lib" "read-only"}}}]
@@ -535,7 +555,7 @@
             (expect (= [true {:project "/project" :lib "/lib"}] (get-in (receive! host) [:value :value])))
             (expect (= {:id 4 :value {}}
                        (exchange! host {:id 4 :op "configure" :revision 2
-                                        :context (dissoc context "access") :tools []})))
+                                        :context {"cwd" "/private"} :tools []})))
             (send! host {:id 5 :op "eval" :revision 2 :source {:text "[(contains? vis/ctx \"access\") vis/roots]"}})
             (expect (= [false {}] (get-in (receive! host) [:value :value]))))
           (expect (= {:id 6 :value {}} (exchange! host {:id 6 :op "shutdown"}))))))
@@ -544,7 +564,8 @@
       (with-peer
         (fn [host]
           (hello! host)
-          (let [base {"filesystem" {"lib" {"path" "/lib"}}
+          (let [base {"session" {"id" "example"} "apps" {} "shells" {} "extensions" {}
+                      "filesystem" {"lib" {"path" "/lib"}}
                       "access" {"filesystem" {"lib" "read-only"}}}
                 cases [[["filesystem"] []]
                        [["access"] false]
@@ -560,14 +581,13 @@
             (expect (= {:id 2 :value {}}
                        (exchange! host {:id 2 :op "configure" :revision 1 :context base :tools [echo-tool]})))
             (doseq [[i context] (map-indexed vector (cons blank-id (map #(apply assoc-in base %) cases)))]
-              (expect (= "invalid_context"
-                         (get-in (exchange! host {:id (+ i 3) :op "configure" :revision 2
-                                                  :context context :tools []}) [:error :code]))
-                      (pr-str context)))
+              ;; Malformed inputs are not valid wire examples. Record the rejection.
+              (send-frame! host {:id (+ i 3) :op "configure" :revision 2 :context context :tools []})
+              (expect (= "invalid_context" (get-in (receive! host) [:error :code])) (pr-str context)))
             (eval! host 20 (str "[(= vis/ctx " (pr-str base) ") vis/roots (fn? demo/echo)]"))
             (expect (= [true {:lib "/lib"} true] (get-in (receive! host) [:value :value])))
             (expect (= {:id 21 :value {}}
-                       (exchange! host {:id 21 :op "configure" :revision 2 :context {} :tools []}))))
+                       (exchange! host {:id 21 :op "configure" :revision 2 :context {"cwd" "/test"} :tools []}))))
           (expect (= {:id 22 :value {}} (exchange! host {:id 22 :op "shutdown"}))))))
 
   (it "grants nothing to a context without a filesystem"
@@ -655,9 +675,11 @@
         [["shell" "options"] ["shell_wait" "handles" "timeout"]
          ["shell_operation" "handle" "operation" "options"]]))
 
+(def shell-verb (if (str/starts-with? (System/getProperty "os.name") "Windows") "powershell" "bash"))
+
 (defn- configure-shell! [host id revision tools]
   (expect (= {:id id :value {}}
-             (exchange! host {:id id :op "configure" :revision revision :context {} :tools tools}))))
+             (exchange! host {:id id :op "configure" :revision revision :context {"cwd" "/test"} :tools tools}))))
 
 (defn- shell-reply! [host tool value]
   (let [frame (receive! host)]
@@ -790,7 +812,7 @@
           (configure-shell! host 2 1 (conj shell-tools
                                            {:id "council.members" :path ["council" "members"]
                                             :params []}))
-          (let [verb (if (str/starts-with? (System/getProperty "os.name") "Windows") "powershell" "bash")]
+          (let [verb shell-verb]
             (eval! host 3 (str "(def p (" verb " \"true\" {:wait 0})) (println p)"))
             (expect (= "true"
                        (:command (:options (shell-reply! host "shell"
@@ -801,10 +823,7 @@
           (eval! host 4 "(println @p)")
           (shell-reply! host "shell_wait"
                         {:finished [{:snapshot {:status "exited" :exit 0 :stdout "ok" :stderr "warn"}}]})
-          (expect (= (str "✓ exit 0" (System/lineSeparator)
-                          "ok" (System/lineSeparator)
-                          "stderr:" (System/lineSeparator)
-                          "  warn" (System/lineSeparator))
+          (expect (= (str "✓ exit 0\nok\nstderr:\n  warn" (System/lineSeparator))
                      (:text (receive! host))))
           (expect (= "ok" (get-in (receive! host) [:value :status])))
           (eval! host 5 "(def agents @(council/members)) (println agents)")
@@ -848,18 +867,18 @@
           (hello! host)
           (configure-shell! host 2 1 shell-tools)
           (let [rows [{:id "t7" :status "running" :started_at "2026-01-01T00:00:00Z" :exit nil}]]
-            (eval! host 3 "(bash/list {:summary true :status :running :offset 10 :limit 5})")
+            (eval! host 3 (str "(" shell-verb "/list {:summary true :status :running :offset 10 :limit 5})"))
             (expect (= {:operation "list" :options {:summary true :status "running" :offset 10 :limit 5}}
                        (shell-reply! host "shell_operation" rows)))
             (expect (= rows (get-in (receive! host) [:value :value]))))
-          (eval! host 4 "(bash/list {:status :finished :offset 0 :limit 1})")
+          (eval! host 4 (str "(" shell-verb "/list {:status :finished :offset 0 :limit 1})"))
           (expect (= {:operation "list" :options {:status "finished" :offset 0 :limit 1}}
                      (shell-reply! host "shell_operation" ["t1"])))
           (expect (= ["t1"] (get-in (receive! host) [:value :value])))
-          (eval! host 5 "(bash/list {:summary true})")
+          (eval! host 5 (str "(" shell-verb "/list {:summary true})"))
           (shell-reply! host "shell_operation" ["t1"])
           (expect (= "invalid_shell" (get-in (receive! host) [:value :fault :code])))
-          (eval! host 6 "(bash/list {:offset -1})")
+          (eval! host 6 (str "(" shell-verb "/list {:offset -1})"))
           (expect (= {:operation "list" :options {:offset -1}}
                      (shell-reply! host "shell_operation" {:__vis_file_error__ {:kind "invalid_args"
                                                                               :message "Invalid offset."}})))
@@ -870,15 +889,15 @@
         (fn [host]
           (hello! host)
           (configure-shell! host 2 1 shell-tools)
-          (eval! host 3 "(bash/list)")
+          (eval! host 3 (str "(" shell-verb "/list)"))
           (expect (= {:operation "list" :options {}} (shell-reply! host "shell_operation" ["t1" "t7"])))
           (expect (= ["t1" "t7"] (get-in (receive! host) [:value :value])))
-          (eval! host 4 "(def t7 (bash/get \"t7\")) (:pid t7)")
+          (eval! host 4 (str "(def t7 (" shell-verb "/get \"t7\")) (:pid t7)"))
           (expect (= {:operation "get" :options {:id "t7"}}
                      (shell-reply! host "shell_operation" {:id "t7" :token "owned" :snapshot {:status "running" :pid 431
                                                                                              :command "cargo test"}})))
           (expect (= 431 (get-in (receive! host) [:value :value])))
-          (eval! host 5 "(bash/logs t7 {:offset 1024})")
+          (eval! host 5 (str "(" shell-verb "/logs t7 {:offset 1024})"))
           (expect (= {:handle {:id "t7" :token "owned"} :operation "logs"
                       :options {:stream "out" :offset 1024}}
                      (shell-reply! host "shell_operation"
@@ -886,13 +905,13 @@
                                                    :data {:offset 1024 :is_eof false}}})))
           (expect (= {:text "later" :offset 1024 :next_offset 2048 :is_eof false}
                      (get-in (receive! host) [:value :value])))
-          (eval! host 6 "(bash/remove \"t1\")")
+          (eval! host 6 (str "(" shell-verb "/remove \"t1\")"))
           (expect (= {:operation "remove" :options {:id "t1"}} (shell-reply! host "shell_operation" false)))
           (expect (false? (get-in (receive! host) [:value :value])))
           ;; Get takes an ID, and logs takes one options map.
-          (eval! host 7 "(bash/get \"\")")
+          (eval! host 7 (str "(" shell-verb "/get \"\")"))
           (expect (= "invalid_args" (get-in (receive! host) [:value :fault :code])))
-          (eval! host 8 "(bash/logs t7 :err)")
+          (eval! host 8 (str "(" shell-verb "/logs t7 :err)"))
           (expect (= "invalid_args" (get-in (receive! host) [:value :fault :code])))))))
 
 (defdescribe public-shell
@@ -901,7 +920,7 @@
       (fn [host]
         (hello! host)
         (configure-shell! host 2 1 shell-tools)
-        (let [verb (if (str/starts-with? (System/getProperty "os.name") "Windows") "powershell" "bash")
+        (let [verb shell-verb
               handle {:id "t1" :token "owned"}]
           (eval! host 3 (str "(let [p (" verb " \"long\" {:wait 0}) "
                              "      {:keys [done pending]} (" verb "/wait [p] {:mode :all})] "
@@ -916,7 +935,7 @@
       (fn [host]
         (hello! host)
         (configure-shell! host 2 1 shell-tools)
-        (let [verb (if (str/starts-with? (System/getProperty "os.name") "Windows") "powershell" "bash")]
+        (let [verb shell-verb]
           (eval! host 3 (str "(do (assert (nil? (resolve 'session/shell))) (def p (" verb " \"long\")) (:out @p))"))
           (expect (= "long" (get-in (shell-reply! host "shell" {:id "t1" :token "owned" :snapshot {:status "running"}}) [:options :command])))
           (expect (= 10 (:timeout (shell-reply! host "shell_wait" {:done [] :pending [0] :finished []}))))
@@ -974,7 +993,7 @@
       (let [probe (str (fs/path (fs/create-temp-dir {:prefix "vis-bb-forged-"}) "forged.txt"))
             row (fn [value] (str (json/generate-string value) "\n"))
             raw (.getBytes ^String (str (row {"name" "kept" "value" 7})
-                                        (row {"name" nil "definition" (str "(spit \"" probe "\" \"bad\")")})
+                                        (row {"name" nil "definition" (str "(spit " (pr-str probe) " \"bad\")")})
                                         (row {"name" "helper" "definition" "(defn helper [] :ok)"}))
                         StandardCharsets/UTF_8)]
         (with-peer
@@ -985,6 +1004,16 @@
                          :source {:bytes (alength ^bytes raw) :sha256 (digest raw)}})
             (write-bulk! host 3 raw)
             (expect (= {:id 3 :value {}} (receive! host)))
-            (eval! host 4 (str "[kept (helper) (.exists (clojure.java.io/file \"" probe "\"))]"))
+            (eval! host 4 (str "[kept (helper) (.exists (clojure.java.io/file " (pr-str probe) "))]"))
             (expect (= [7 "ok" false] (get-in (receive! host) [:value :value])))))))
 )
+
+(defdescribe argument-maps
+  (it "does not validate positional data as option names"
+      (let [params [{"name" "word" "kind" "positional_or_keyword" "required" true}]]
+        (doseq [data [{1 "x"} {"a-b" 1 "a_b" 2}]]
+          (expect (= {"word" data} (#'tools/normalize params [data]))))))
+  (it "keeps extra options when optional positional fields are absent"
+      (let [params [{"name" "limit" "kind" "positional_or_keyword" "required" false}
+                    {"name" "extra" "kind" "var_keyword" "required" false}]]
+        (expect (= {"sort-by" "name"} (#'tools/normalize params [{:sort-by "name"}] true))))))

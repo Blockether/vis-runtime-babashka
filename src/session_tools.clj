@@ -178,27 +178,36 @@
   (when reply
     (reverse-reply! peer {"id" reply "value" (wire/parse-value! @json (wire/decode (state/read-blob! stream)))})))
 
-(defn- named [known m]
+(defn- argument-name [known open? k]
+  (when-let [key (cond (string? k) k (keyword? k) (subs (str k) 1))]
+    (if (or open? (contains? known key)) key (str/replace key "-" "_"))))
+
+(defn- named [known open? m]
   (reduce-kv (fn [out k v]
-               (let [name (cond (string? k) k (keyword? k) (subs (str k) 1)
-                                :else (wire/fail! "invalid_args" "Use names in the keyword map."))
-                     key (if (contains? known name) name (str/replace name "-" "_"))]
+               (let [key (or (argument-name known open? k)
+                             (wire/fail! "invalid_args" "Use names in the keyword map."))]
                  (when (contains? out key) (wire/fail! "invalid_args" "A named argument appears twice."))
                  (assoc out key v))) {} m))
 
-(defn- normalize [params args]
+(defn- normalize [params args & [open?]]
   (let [positionals (filterv #(contains? #{"positional_only" "positional_or_keyword"} (get % "kind")) params)
         vararg (some #(when (= "var_positional" (get % "kind")) (get % "name")) params)
         known (into #{} (map #(get % "name")) params)
         tail (last args)
-        ;; A lone map can be a positional value. Its recognized keys disambiguate it.
+        supplied (dec (count args))
+        ;; Inspect keys without changing or validating a possible positional map.
         options? (and (map? tail)
-                      (or (>= (dec (count args)) (count positionals))
-                          (let [keys (keys (named known tail))]
-                            (and (seq keys) (every? known keys)))))
+                      (or (>= supplied (count positionals))
+                          (let [names (map #(argument-name known open? %) (keys tail))]
+                            (if open?
+                              (and (every? some? names)
+                                   (every? (set names)
+                                           (keep #(when (get % "required") (get % "name"))
+                                                 (drop supplied positionals))))
+                              (and (seq names) (every? known names))))))
         values (if options? (butlast args) args)
         extra (drop (count positionals) values)
-        kwargs (if options? (named known tail) {})
+        kwargs (if options? (named known open? tail) {})
         pairs (map #(vector (get %1 "name") %2) positionals values)]
     (when (and (seq extra) (not vararg)) (wire/fail! "invalid_args" "Too many positional arguments."))
     (reduce (fn [m [k v]]
@@ -362,7 +371,9 @@
                             (str/starts-with? id "session.")
                             (fn [& args] (service-result @(invoke! peer revision id (service-args id params args facts))))
                             :else
-                            (fn [& args] (invoke! peer revision id (normalize params args))))))]
+                            ;; Open schemas may define both page-size and page_size.
+                            (let [open? (some #(= "var_keyword" (get % "kind")) params)]
+                              (fn [& args] (invoke! peer revision id (normalize params args open?)))))))]
         (describe! v (if (= space (ns-name guest)) member (symbol (str space) (str member)))
                    (:help tool))
         (swap! spaces conj space)))
