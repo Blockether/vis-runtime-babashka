@@ -34,7 +34,7 @@
   (it "gives the capabilities text a runnable parallel call and known Mustache facts"
       (let [capabilities (get-in (descriptor) [:session :prompts :capabilities])
             facts (into #{} (map second (re-seq #"\{\{[#^/]?([a-z_]+)\}\}" capabilities)))]
-        (expect (str/includes? capabilities "(vis/gather "))
+        (expect (str/includes? capabilities "(gather "))
         (expect (str/includes? capabilities "{{#shell_on}}"))
         (expect (every? #{"shell" "shell_setting" "shell_on" "windows"} facts))))
 

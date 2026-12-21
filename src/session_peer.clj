@@ -355,7 +355,7 @@
     (binding [*ns* guest] (refer 'clojure.core))
     (processes/install!)
     (create-ns 'vis)
-    (intern 'vis 'gather tools/gather)
+    (binding [*ns* guest] (refer 'session-tools :only '[gather]))
     (intern 'vis 'cancel tools/cancel-handle)
     (intern 'vis 'ctx {})
     (intern 'vis 'roots {})

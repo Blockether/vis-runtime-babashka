@@ -247,7 +247,7 @@
         (fn [host]
           (hello! host)
           (configure! host)
-          (eval! host 3 "(apply vis/gather (map #(demo/echo (str %)) (range 20)))")
+          (eval! host 3 "(apply gather (map #(demo/echo (str %)) (range 20)))")
           (let [first-calls (vec (repeatedly 16 #(receive! host)))]
             (expect (every? #(= "invoke" (:op %)) first-calls))
             (doseq [{:keys [id args]} first-calls] (send! host {:id id :value (:word args)}))
@@ -263,7 +263,7 @@
           (configure! host)
           (eval! host 3 (str "(def saved 7)\n(println \"hé\")\n"
                              "(binding [*out* *err*] (println \"warning\"))\n"
-                             "(vis/gather (demo/echo \"a\") (demo/echo \"b\"))"))
+                             "(gather (demo/echo \"a\") (demo/echo \"b\"))"))
           (let [frames (repeatedly 4 #(receive! host))
                 invokes (filterv :op frames)
                 output (filterv :event frames)]
@@ -288,7 +288,7 @@
           (expect (= {:id 2 :value {}}
                      (exchange! host {:id 2 :op "configure" :revision 1 :context {"cwd" "/test"}
                                       :tools [report-tool lint-tool]})))
-          (eval! host 3 "(def out (vis/gather (demo/run_tests) (demo/lint_code))) out")
+          (eval! host 3 "(def out (gather (demo/run_tests) (demo/lint_code))) out")
           (let [[test-call lint-call] [(receive! host) (receive! host)]]
             (expect (= ["run_tests" "lint_code"] (mapv :tool [test-call lint-call])))
             (send! host {:id (:id test-call) :value report})
@@ -465,7 +465,7 @@
         (fn [host]
           (hello! host)
           (configure! host)
-          (eval! host 3 "(vis/gather (demo/echo \"slow\") (demo/echo \"fails\"))")
+          (eval! host 3 "(gather (demo/echo \"slow\") (demo/echo \"fails\"))")
           (let [{slow :id} (receive! host)
                 {fails :id} (receive! host)]
             (send! host {:id fails :error {:code "tool_failed" :message "Failed."}})

@@ -41,7 +41,7 @@ For each ID with mode `read-only` or `read-write` in `access.filesystem`,
 previous grants. Neither `session.root` nor the working directory grants access.
 
 Extension calls return handles. Use
-`@handle`, `(vis/gather a b)` or `(vis/cancel handle)` before the block ends.
+`@handle`, `(gather a b)` or `(vis/cancel handle)` before the block ends.
 
 ```clojure
 (def build (bash "cargo build" {:wait 0}))
