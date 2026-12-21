@@ -417,17 +417,26 @@
    name, picks it, so a server tool named like a Vis verb keeps its print."
   {"mcp/call" mcp-call-text "mcp/prompt" mcp-prompt-text})
 
+(defn- project-text [tool value]
+  (when (and (map? value)
+             (re-matches #"(?:py|rs|js|clj)\.(?:check|format|build|workspace|run_tests|repl_\w+)" tool)
+             (string? (get value "text"))
+             (some #(contains? value %) ["language" "packages" "changed" "diagnostics"
+                                         "is_built" "passed" "state" "is_running"]))
+    (get value "text")))
+
 (defn text
   "The short print of a tool result, or nil for any other value."
   [tool value]
   (when (string? tool)
-    (let [tool (verb tool)
-          op (when (map? value) (get ops (get value "op")))
-          short (if op
-                  (op value)
-                  (or (language-text tool value)
-                      (when-let [render (get renderers tool)] (render value))))]
-      (when short (not-empty (limited short))))))
+    (or (project-text tool value)
+        (let [tool (verb tool)
+              op (when (map? value) (get ops (get value "op")))
+              short (if op
+                      (op value)
+                      (or (language-text tool value)
+                          (when-let [render (get renderers tool)] (render value))))]
+          (when short (not-empty (limited short)))))))
 
 (defn hint
   "Mark a tool result so that a print shows the short text. The value keeps every

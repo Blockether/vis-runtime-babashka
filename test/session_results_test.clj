@@ -285,3 +285,15 @@
           (expect true)
           (doseq [{:strs [tool value text]} (json/parse-string (slurp path) true)]
             (expect (= text (results/text tool value))))))))
+
+(defdescribe project-summaries
+  (it "prints SDK text unchanged and keeps the fields"
+      (doseq [[tool value] [["rs.check" {"diagnostics" [] "files" 1}]
+                            ["rs.workspace" {"root" "." "packages" []}]
+                            ["py.format" {"changed" [] "unchanged" []}]
+                            ["py.repl_status" {"state" "ready" "is_running" true}]
+                            ["rs.run_tests" report]]]
+        (let [raw (assoc value "text" "summary" "language" "rust")
+              result (results/hint tool raw)]
+          (expect (= "summary" (printed result)))
+          (expect (= raw result))))))
