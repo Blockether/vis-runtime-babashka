@@ -363,6 +363,7 @@
             (fn [& [name]]
               (let [excluded (keep (fn [[space member]] (when (= space (ns-name guest)) member)) @(:bindings peer))]
                 (guest-eval/definitions guest excluded name))))
+    (tools/install-source!)
     (.start ^Thread writer)
     (.start ^Thread watchdog)
     (read-loop! (assoc peer :service-threads [writer watchdog]) in)))

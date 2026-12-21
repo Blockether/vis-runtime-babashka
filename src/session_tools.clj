@@ -1,6 +1,7 @@
 (ns session-tools
   "Named, revision-checked tool stubs over a single eager invoke lane."
-  (:require [clojure.string :as str]
+  (:require [clojure.repl :as repl]
+            [clojure.string :as str]
             [session-context :as context]
             [session-results :as results]
             [session-state :as state]
@@ -125,7 +126,9 @@
 (defn cancel-handle [handle]
   (when-let [f (::cancel (meta handle))] (f)))
 
-(defn gather [& handles]
+(defn gather
+  "Wait for tool handles from this evaluation and return results in order."
+  [& handles]
   (let [ticket *ticket*
         results (mapv #(when (identical? ticket (::ticket (meta %))) (::result (meta %))) handles)]
     (when-not (and ticket (every? some? results))
@@ -267,17 +270,76 @@
               (bytes? value) value
               :else value)))))
 
+;; The session owns this interpreter. Keep normal source lookup for file-backed vars.
+(defonce ^:private original-source repl/source-fn)
+
+(defn- session-source [sym]
+  (or (::source (meta (resolve sym))) (original-source sym)))
+
+(def ^:private shell-help
+  {[] ['([command] [command opts]) "Start a shell job. Options include :wait, :tty and :stdin-open."]
+   ["list"] ['([] [opts]) "List job IDs or summaries with :summary true."]
+   ["get"] ['([id]) "Look up a shell job by ID."]
+   ["remove"] ['([id]) "Remove a finished job and its log."]
+   ["wait"] ['([jobs] [jobs opts]) "Wait for jobs with :mode :first or :all and a :timeout in seconds."]
+   ["logs"] ['([job opts]) "Read one page of a job log."]
+   ["send"] ['([job text] [job text opts]) "Send text to a job. Pass :eof true to close input."]
+   ["cancel"] ['([job]) "Cancel a shell job."]})
+
+(defn- tool-help [{:strs [id params doc]}]
+  (let [params (if (#{"session.doc" "session.apropos"} id) (rest params) params)
+        groups (group-by #(get % "kind") params)
+        positional (filter #(#{"positional_only" "positional_or_keyword"} (get % "kind")) params)
+        required? #(get % "required")
+        names #(map (fn [p] (symbol (get p "name"))) %)
+        args (vec (names positional))
+        keywords (groups "keyword_only")
+        rest-name (first (names (groups "var_positional")))
+        options (cond (seq keywords) {:keys (vec (names keywords))}
+                      (groups "var_keyword") 'opts)
+        required (map #(str ":" (get % "name")) (filter required? keywords))
+        arities (for [n (range (count (filter required? positional)) (inc (count args)))
+                      opts (cond (or rest-name (nil? options)) [nil]
+                                 (seq required) [options]
+                                 :else [nil options])]
+                  (cond-> (subvec args 0 n)
+                    opts (conj opts)
+                    rest-name (conj '& rest-name)))]
+    [(if (= id "session.grep") '([query] [query opts] [spec]) arities)
+     (str (if (str/blank? doc) (str "Call " id ".") doc)
+          (when (and rest-name options)
+            (str " Pass options in a final map"
+                 (when (seq keywords) (str " with " (str/join ", " (map #(str ":" %) (names keywords)))))
+                 "."))
+          (when (seq required) (str " Required keys: " (str/join ", " required) ".")))]))
+
+(defn- describe! [v public [arglists doc]]
+  (let [doc (str/replace doc "[secret:" "[secret ")
+        source (str ";; Generated binding for " public "\n"
+                    "(defn " (:name (meta v)) "\n  " (str/replace (pr-str doc) #"(?<!\\)\\n" "\n") "\n"
+                    (str/join "\n" (for [args arglists]
+                                     (str "  (" (pr-str args) " ...)"))) ")")]
+    (alter-meta! v assoc :doc doc :arglists (apply list arglists) ::source source)))
+
+(defn install-source! []
+  (alter-var-root #'repl/source-fn (constantly session-source))
+  (describe! (ns-resolve 'vis 'cancel) 'vis/cancel ['([handle]) "Cancel a tool handle."])
+  (describe! (ns-resolve 'vis 'defs) 'vis/defs ['([] [name]) "List session definitions or inspect one by name."]))
+
 (defn configure!
   [{:keys [guest bindings spaces has-shell] :as peer} revision new-context tools]
   (let [root-paths (context/roots new-context)
         shell? (every? (set (map #(get % "id") tools)) shell-services)
-        rows (concat (mapcat #(tool-rows guest %) tools)
-                     (when shell?
-                       (for [[suffix f] processes/shell-api]
-                         [(target guest (into [processes/shell-name] suffix)) {:fn f}])))
+        bindings-and-tools
+        (concat (mapcat #(tool-rows guest %) tools)
+                (when shell?
+                  (for [[suffix f] processes/shell-api]
+                    [(target guest (into [processes/shell-name] suffix)) {:fn f :help (shell-help suffix)}])))
+        rows (for [[key tool] bindings-and-tools]
+               [key (if (:help tool) tool (assoc tool :help (tool-help tool)))])
         docs (into {} (for [[[space member] tool] rows]
                         [(if (= space (ns-name guest)) (str member) (str space "/" member))
-                         (str/replace (get tool "doc" "") "[secret:" "[secret ")]))
+                         (str/replace (second (:help tool)) "[secret:" "[secret ")]))
         facts {"names" (vec (keys docs)) "docs" docs}
         targets (map first rows)]
     (when (or (not= (count tools) (count (set (map #(get % "id") tools))))
@@ -290,7 +352,7 @@
           (wire/fail! "binding_collision" (str "A binding already exists at " space "/" member ".")))))
     (doseq [[space member :as key] @bindings :when (not (some #{key} targets))]
       (when-let [space-ns (find-ns space)] (ns-unmap space-ns member)))
-    (doseq [[[space member] {:strs [id doc params] :as tool}] rows]
+    (doseq [[[space member] {:strs [id params] :as tool}] rows]
       (let [space-ns (or (find-ns space) (create-ns space))
             v (intern space-ns member
                       (or (:fn tool)
@@ -301,7 +363,8 @@
                             (fn [& args] (service-result @(invoke! peer revision id (service-args id params args facts))))
                             :else
                             (fn [& args] (invoke! peer revision id (normalize params args))))))]
-        (when doc (alter-meta! v assoc :doc doc))
+        (describe! v (if (= space (ns-name guest)) member (symbol (str space) (str member)))
+                   (:help tool))
         (swap! spaces conj space)))
     (reset! bindings (set targets))
     (reset! has-shell shell?)

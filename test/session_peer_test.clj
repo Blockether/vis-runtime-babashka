@@ -156,6 +156,50 @@
         (expect (not-any? #{"session"} (get-in descriptor [:platforms :windows-x64 :unavailable]))))))
 
 (defdescribe session-peer
+  (it "keeps positional arguments before rest arguments and a final option map"
+      (with-peer
+        (fn [host]
+          (hello! host)
+          (let [extra {:name "options" :kind "var_keyword" :required false}
+                paths {:name "paths" :kind "var_positional" :required false}
+                cwd {:name "cwd" :kind "keyword_only" :required false}]
+            (expect (= {} (:value (exchange! host {:id 2 :op "configure" :revision 1
+                                                   :context {"cwd" "/test"}
+                                                   :tools [(update echo-tool :params conj extra)
+                                                           (assoc report-tool :params [paths cwd])]})))))
+          (eval! host 3 "(require '[clojure.repl :as r])
+                         (assert (= '([word] [word opts]) (:arglists (meta #'demo/echo))))
+                         (assert (= '([& paths]) (:arglists (meta #'demo/run_tests))))
+                         (assert (re-find #\":cwd\" (r/source-fn 'demo/run_tests)))")
+          (expect (= "ok" (get-in (receive! host) [:value :status]))))))
+
+  (it "shows the current tool declaration through source and doc"
+      (with-peer
+        (fn [host]
+          (hello! host)
+          (doseq [rev [1 2]]
+            (let [tool (if (= rev 1)
+                         (assoc echo-tool :doc "Echo text.")
+                         (assoc echo-tool :params [{:name "cwd" :kind "keyword_only" :required true}]))]
+              (expect (= {} (:value (exchange! host {:id (* 2 rev) :op "configure" :revision rev
+                                                     :context {"cwd" "/test"} :tools [tool]}))))
+              (send! host {:id (inc (* 2 rev)) :op "eval" :revision rev
+                           :source {:text "(require '[clojure.repl :as r])
+                                           (alias 'd 'demo)
+                                           (let [s (r/source-fn 'd/echo)]
+                                             (assert (= s (r/source-fn 'demo/echo)))
+                                             (assert (seq (:arglists (meta #'demo/echo))))
+                                             (assert (r/source-fn 'vis/defs))
+                                             (assert (r/source-fn 'vis/cancel))
+                                             (assert (r/source-fn 'gather))
+                                             (assert (nil? (r/source-fn 'demo/missing)))
+                                             (r/source d/echo))"}})
+              (let [text (:text (receive! host))]
+                (expect (str/includes? (or text "") "demo/echo"))
+                (expect (= (= 1 rev) (str/includes? (or text "") "Echo text.")))
+                (expect (= (= 2 rev) (str/includes? (or text "") ":cwd"))))
+              (expect (= "ok" (get-in (receive! host) [:value :status]))))))))
+
   (it "keeps both raw Java output and guest output off the protocol pipe"
       (with-peer
         (fn [host]
