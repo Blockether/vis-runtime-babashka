@@ -261,7 +261,7 @@
           (wire/fail! (get error "kind") (get error "message")))
         (contains? v "__vis_bytes__") (.decode (java.util.Base64/getDecoder) ^String (get v "__vis_bytes__"))
         (contains? v "__vis_page__") (get-in v ["__vis_page__" "text"])
-        (contains? v "__vis_print__") (do (when-some [text (get v "__vis_print__")] (println text))
+        (contains? v "__vis_print__") (do (when-some [text (get v "__vis_print__")] (print (str text "\n")) (flush))
                                           (service-result (get v "value")))
         (contains? v "__vis_display__") (service-result (get v "value"))
         :else (update-vals v service-result)))

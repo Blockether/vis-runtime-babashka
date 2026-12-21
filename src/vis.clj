@@ -89,7 +89,7 @@
 
           (into (page text next_offset resume window walk) (update-vals (or data {}) decode)))
         (contains? value "__vis_print__") (do (when-some [text (get value "__vis_print__")]
-                                                (println text))
+                                                (print (str text "\n")) (flush))
                                               (decode (get value "value")))
         (contains? value "__vis_bind__") (let [{:strs [tools remove]} (get value "__vis_bind__")]
                                            (doseq [id remove]
