@@ -1009,6 +1009,12 @@
 )
 
 (defdescribe argument-maps
+  (it "keeps colliding aliases and rest names literal"
+      (let [params [{"name" "a_b_c" "kind" "keyword_only" "required" false}
+                    {"name" "my_args" "kind" "var_positional" "required" false}
+                    {"name" "extra" "kind" "var_keyword" "required" false}]]
+        (expect (= {"a-b_c" 1 "a_b-c" 2 "my-args" 3}
+                   (#'tools/normalize params [{:a-b_c 1 :a_b-c 2 :my-args 3}] true)))))
   (it "aliases only unambiguous keyword names in open schemas"
       (let [params [{"name" "page_size" "kind" "positional_or_keyword" "required" true}
                     {"name" "extra" "kind" "var_keyword" "required" false}]

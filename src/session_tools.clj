@@ -204,8 +204,12 @@
         supplied (dec (count args))
         ;; Open schemas keep literal wire keys. Alias only unfilled parameters.
         aliases (when (and open? (map? tail))
-                  (let [available (into #{} (keep #(when-not (= "var_keyword" (get % "kind"))
-                                                      (get % "name"))) params)]
+                  (let [counts (frequencies (for [k (keys tail) :when (keyword? k)]
+                                              (str/replace (wire-name k) "-" "_")))
+                        available (into #{} (for [{:strs [name kind]} params
+                                                  :when (and (#{"keyword_only" "positional_or_keyword"} kind)
+                                                             (= 1 (get counts name)))]
+                                              name))]
                     (reduce disj available (concat (map wire-name (keys tail))
                                                    (map #(get % "name") (take supplied positionals))))))
         ;; Inspect keys without changing or validating a possible positional map.
