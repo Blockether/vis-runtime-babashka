@@ -31,5 +31,17 @@
     "file": "proof.clj",
     "entry": "proof.clj#proof",
     "code": "(ns proof (:require [vis :as vis]))\n(vis/defasync proof []\n  (vis/notify! \"Worker notice\" {:level \"success\" :notice-id \"metadata-test\"})\n  (let [caller (vis/caller)\n        models (vis/list-models! {:provider \"one\" :is_available true})\n        dir (vis/temp-dir)\n        file (str dir \"/proof.txt\")\n        host-path (vis/host-env \"PATH\")]\n    (assert (and (string? host-path) (not (empty? host-path))))\n    (assert (try (vis/host-env \"HOME\") false (catch Exception _ true)))\n    (assert (= dir (vis/temp-dir)))\n    (spit file \"write proof\")\n    (assert (= \"write proof\" (slurp file)))\n    [(select-keys caller [:session-id :turn :is-child]) (count models)\n     (str (first (map :id models))) dir]))\n"
+  },
+  "conformance": {
+    "unicode": "(println \"Ż🐈\")",
+    "streams": "(println \"out\") (flush) (binding [*out* *err*] (println \"err\"))",
+    "worker": "@(future (println \"worker\"))",
+    "echo": "(println @(demo/echo \"ping\"))",
+    "source": "(require '[clojure.repl :as r]) (assert (re-find #\"word\" (r/source-fn 'demo/echo))) (println \"ok\")",
+    "state": "(def retained 42)",
+    "read": "(println retained)",
+    "fail": "(throw (ex-info \"fail\" {}))",
+    "interrupt": "(println \"ready\") (flush) (loop [] (Thread/sleep 1000) (recur))",
+    "display": "42"
   }
 }

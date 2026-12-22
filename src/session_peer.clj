@@ -58,7 +58,7 @@
 (defn- append-output!
   [{:keys [lock active limits] :as peer} ticket stream ^bytes raw off len]
   (locking lock
-    (when (and (identical? ticket @active) (identical? (:thread ticket) (Thread/currentThread)))
+    (when (identical? ticket @active)
       (let [{:keys [seq bytes truncated]} @(:output ticket)
             cap (get @limits "output_event_bytes")
             total-cap (get @limits "output_bytes")

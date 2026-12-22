@@ -246,6 +246,17 @@
             (eval! host id (str id))
             (expect (= ["ok" true id] ((juxt :status :reusable :value) (:value (receive! host)))))))))
 
+  (it "forwards output from a joined future"
+      (with-peer
+        (fn [host]
+          (hello! host)
+          (configure! host)
+          (eval! host 3 "@(future (println :worker) 7)")
+          (let [frame (receive! host)]
+            (expect (= (str ":worker" (System/lineSeparator)) (:text frame)))
+            (when (:event frame)
+              (expect (= 7 (get-in (receive! host) [:value :value]))))))))
+
   (it "keeps a peer that ran a future and a pmap"
       (with-peer
         (fn [host]
