@@ -306,7 +306,9 @@
         (let [raw (assoc value "text" "summary" "language" "rust")
               result (results/hint tool raw)]
           (expect (= "summary" (printed result)))
-          (expect (= raw result))))))
+          (expect (not (contains? result "text")))
+          (expect (= (dissoc raw "text") result))
+          (expect (= result (json/parse-string (json/generate-string result))))))))
 
 (defdescribe unrelated-results
   (it "keeps arbitrary data when the tool happens to share a renderer name"

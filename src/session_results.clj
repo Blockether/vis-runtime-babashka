@@ -455,9 +455,9 @@
     (catch Exception _ nil)))
 
 (defn hint
-  "Mark a tool result so that a print shows the short text. The value keeps every
-   key, and its JSON form and checkpoint form stay the same."
+  "Keep project summaries in print metadata, outside the result fields."
   [tool value]
   (if-let [short (text tool value)]
-    (vary-meta value assoc text-key short data-key value)
+    (let [data (if (project-text tool value) (dissoc value "text") value)]
+      (vary-meta data assoc text-key short data-key data))
     value))
