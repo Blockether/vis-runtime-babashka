@@ -1,7 +1,7 @@
 {
   "descriptor_version": 3,
   "id": "babashka",
-  "version": "1.12.279",
+  "version": "1.12.280",
   "display_name": "Babashka",
   "language": "clojure",
   "docs": {
@@ -97,7 +97,7 @@
         "project": {
           "separator": "/",
           "example": "@({name} {:cwd \".\"})",
-          "usage": "Pass a keyword map. Calls start immediately. Dereference with @ or use (gather a b) for results in order. Result keys are strings, never keywords. Read with (get result \"state\"). Print results directly. Trust printed summaries. Read fields only for missing information or computation. Never dump or repeat results."
+          "usage": "Pass a keyword map. Calls start immediately. Dereference with @ or use (gather a b) for results in order. Result keys are strings, never keywords. Read with (get result \"state\"). Print results only. Never print progress or narration. Trust printed summaries. Read fields only for missing information or computation. Never dump or repeat results."
         },
         "history": "History: `(read-session {:search \"timeout\" :limit 5})` → \"matches\". Give a full vis_session_id# reference first for another session. `(read-session {:turn 1})` → [\"turn\" \"iterations\"] with error previews. `(read-session {:view \"blocks\" :turn 1 :iteration 2})` → [\"transcript\" \"turns\" 0 \"iterations\"] with code and output. Use \"next_offset\" as :offset while non-nil.",
         "council_lead": "## Council: lead\n- Delegate only on request or for 2+ large independent tasks. Keep coupled and critical work. Children inherit rules and recent dialogue, not tool output. Provide facts, paths and success criteria. Let reviewers judge independently.\n- `(def kids @(council/run [{:task \"Check parser fixtures\" :role \"verify\"}]))` returns child handles. Roles: research, implement, verify. Keep working while they run.\n- One: `(task/wait kids \"one\")`. Several: `(def watch @(council/changed))`, then `(task/wait (conj kids watch) \"first\")`. The keys \"done\" and \"pending\" index the input; \"outcomes\" follows done order. Keep the watch if a child finishes first. Renew it after handling requests with `@(council/changed cursor)`. Finish with `(task/operation watch \"cancel\")`.\n- Stop one by ID with `@(council/cancel child-id)`. Check files and tests; rerun failures. Resume an ended child with `@(council/publish content {:ping [session-id]})` and wait on its \"tasks\".",
