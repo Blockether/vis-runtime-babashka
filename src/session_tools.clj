@@ -3,6 +3,7 @@
   (:require [clojure.repl :as repl]
             [clojure.string :as str]
             [session-context :as context]
+            [session-eval :as guest-eval]
             [session-results :as results]
             [session-state :as state]
             [vis.internal.session-process :as processes]
@@ -78,12 +79,13 @@
       (when (realized? result)
         (locking lock (swap! (:calls ticket) dissoc call))))))
 
-(defn- invoke! [{:keys [lock active limits json] :as peer} revision tool args]
+(defn- invoke! [{:keys [lock active limits json] :as peer} revision tool args & [fold-span]]
   (let [limit (get @limits "args_bytes")
         args (json-value args limit)
         raw (wire/encode! @json args limit false)
         bulk? (> (alength ^bytes raw) (min wire/bulk-bytes (- (get @limits "frame_bytes") 512)))
-        fields (if bulk? {:args_blob {:bytes (alength ^bytes raw) :sha256 (state/sha256 raw)}} {:args args})
+        fields (cond-> (if bulk? {:args_blob {:bytes (alength ^bytes raw) :sha256 (state/sha256 raw)}} {:args args})
+                 fold-span (assoc :fold_span fold-span))
         result (promise)
         ticket *ticket*
         ;; A call past the pending limit waits for a reply to free a slot.
@@ -385,6 +387,10 @@
                           (cond
                             (= id "session.read_attachment")
                             (fn [& args] (read-attachment peer revision id (normalize params args)))
+                            (= id "session.fold_session")
+                            (fn fold [& args]
+                              (let [proof (guest-eval/fold-span fold (second args))]
+                                (service-result @(invoke! peer revision id (normalize params args) proof))))
                             (str/starts-with? id "session.")
                             (fn [& args] (service-result @(invoke! peer revision id (service-args id params args facts))))
                             :else

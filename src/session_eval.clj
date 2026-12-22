@@ -1,5 +1,6 @@
 (ns session-eval
-  (:require [clojure.string :as str])
+  (:require [clojure.string :as str]
+            [session-wire :as wire])
   (:import [clojure.lang LineNumberingPushbackReader]
            [java.io StringReader]))
 
@@ -14,6 +15,15 @@
 (def ^:dynamic *form-text*
   "The source text of the form that is being evaluated, or nil."
   nil)
+
+(def ^:private ^:dynamic *fold-site* nil)
+
+(defn fold-span
+  "Confirm both the called function and the reader's original string object."
+  [target literal]
+  (when (and (identical? target (:target *fold-site*))
+             (identical? literal (:literal *fold-site*)))
+    (:span *fold-site*)))
 
 (defn- form-at
   "The 1-based `{:line :column}` that the reader put on `form`, or nil.
@@ -30,16 +40,36 @@
       (recur (inc lf) (conj starts (inc lf)))
       starts)))
 
-(defn- slice
-  "The source text from a form position to the reader position after it."
-  [^String source starts {:keys [line column end-line end-column]}]
-  (let [offset (fn [row col]
-                 (when (and (pos-int? row) (pos-int? col) (<= row (count starts)))
-                   (+ (nth starts (dec row)) (dec col))))
-        start (offset line column)
-        end (offset end-line end-column)]
-    (when (and start end (<= 0 start end) (<= end (count source)))
-      (subs source start end))))
+(defn- offset [starts row col]
+  (when (and (pos-int? row) (pos-int? col) (<= row (count starts)))
+    (+ (nth starts (dec row)) (dec col))))
+
+(def ^:private fold-text
+  #"\([\s,]*fold-session[\s,]+\"([^\"\\]*)\"[\s,]+\"([^\"\\]+)\"[\s,]*\)")
+
+(def ^:private printed-fold-text
+  (re-pattern (str "\\([\\s,]*println[\\s,]*" fold-text "[\\s,]*\\)")))
+
+(defn- fold-site
+  "Only the current top-level form, with two literal inputs. Strings lose
+   reader positions, so also check the spelling of this exact form."
+  [form text source start]
+  (when (and text (seq? form))
+    (let [printed? (and (= 'println (first form)) (= 2 (count form))
+                        (identical? #'clojure.core/println (resolve 'println)))
+          call (if printed? (second form) form)]
+      (when (and (seq? call) (= 'fold-session (first call)) (= 3 (count call))
+                 (string? (second call)) (string? (last call)))
+        (let [m (re-matcher (if printed? printed-fold-text fold-text) text)
+              target (resolve 'fold-session)]
+          (when (and (var? target) (.matches m)
+                     (= (second call) (.group m 1)) (= (last call) (.group m 2))
+                     ;; The reader counts a lone CR as a line break. Our offsets use LF.
+                     (not (re-find #"\r(?!\n)" source)))
+            (let [from (wire/size (subs source 0 (+ start (.start m 2))))]
+              {:target @target
+               :literal (last call)
+               :span {:start from :end (+ from (wire/size (last call)))}})))))))
 
 (defn definitions
   "List guest definitions, or describe one by name."
@@ -87,7 +117,11 @@
               result
               (let [at (some-> (form-at form)
                                (assoc :end-line (.getLineNumber r)
-                                      :end-column (.getColumnNumber r)))]
+                                      :end-column (.getColumnNumber r)))
+                    start (offset starts (:line at) (:column at))
+                    end (offset starts (:end-line at) (:end-column at))
+                    text (when (and start end (<= 0 start end (count source)))
+                           (subs source start end))]
                 (when *at* (reset! *at* at))
-                (recur (binding [*form-text* (when at (slice source starts at))]
+                (recur (binding [*form-text* text *fold-site* (fold-site form text source start)]
                          (consume! form)))))))))))

@@ -3,6 +3,7 @@
             [babashka.process :as process]
             [cheshire.core :as json]
             [session-tools :as tools]
+            [session-wire :as wire]
             [clojure.string :as str]
             [lazytest.core :refer [defdescribe expect it]])
   (:import [java.io BufferedInputStream ByteArrayOutputStream OutputStream]
@@ -961,6 +962,74 @@
                                    {:done [0] :pending [] :finished [{:snapshot {:status "done" :exit 0 :out "hello"}}]})))
           (expect (= "hello" (get-in (receive! host) [:value :value]))))))))
 
+(def fold-tool
+  {:id "session.fold_session" :path ["session" "fold_session"]
+   :params (mapv #(hash-map :name % :kind "positional_or_keyword" :required true)
+                 ["key" "gist"])})
+
+(defdescribe direct-fold
+  (it "reports inner UTF-8 bytes for the active literal and preserves both siblings"
+      (with-peer
+        (fn [host]
+          (hello! host)
+          (configure-shell! host 2 1 [fold-tool])
+          (doseq [[eval-id head tail] [[3 "" ""] [4 "(println " ")"]]]
+            (let [prefix (str "(def s \"🏔\") ; (fold-session \"k\" \"Łódź\")\r\n"
+                              head "(fold-session \"k\"\n \"")
+                  gist "Łódź; 🎲"]
+              (eval! host eval-id (str prefix gist "\")" tail " (inc 6)"))
+              (let [{:keys [id args fold_span tool]} (receive! host)]
+                (expect (= "session.fold_session" tool))
+                (expect (= {:key "k" :gist gist} args))
+                (expect (= {:start (wire/size prefix) :end (wire/size (str prefix gist))} fold_span))
+                (send! host {:id id :value "ok"}))
+              (when (seq head)
+                (expect (= (str "ok" (System/lineSeparator)) (:text (receive! host)))))
+              (expect (= 7 (get-in (receive! host) [:value :value]))))))))
+
+  (it "keeps the span on the invoke frame for bulk arguments"
+      (with-peer
+        (fn [host]
+          (hello! host)
+          (configure-shell! host 2 1 [fold-tool])
+          (let [prefix "(fold-session \"k\" \""
+                gist (apply str (repeat 70000 "x"))
+                raw (wire/utf8 (str prefix gist "\")"))]
+            (send! host {:id 3 :op "eval" :revision 1
+                         :source {:blob {:bytes (alength raw) :sha256 (digest raw)}}})
+            (write-bulk! host 3 raw)
+            (let [{:keys [id args_blob fold_span]} (receive! host)]
+              (expect (some? args_blob))
+              (expect (= {:start (count prefix) :end (+ (count prefix) (count gist))} fold_span))
+              (expect (= gist (:gist (json/parse-string (wire/decode (read-bulk! host id)) true))))
+              (send! host {:id id :value "ok"})
+              (expect (= "ok" (get-in (receive! host) [:value :value]))))))))
+
+  (it "leaves calls through helpers, expressions and rebound tools unattributed"
+      (with-peer
+        (fn [host]
+          (hello! host)
+          (configure-shell! host 2 1 [fold-tool])
+          (doseq [[n source]
+                  (map-indexed vector
+                    ["(def s \"fact\") (fold-session \"k\" s)"
+                     "(fold-session \"k\" (str \"fa\" \"ct\"))"
+                     "(fold-session \"k\" \"fa\\u0063t\")"
+                     "(fold-session \"k\" #_ \"fact\" \"fact\")"
+                     "(fold-session \"k\" \"fact\" #_ \"fact\")"
+                     "(fold-session \"k\" ; \"fact\"\n \"fact\")"
+                     "(defn save [] (fold-session \"k\" \"fact\")) (save) ; (fold-session \"k\" \"fact\")"
+                     "(let [s 1] (fold-session \"k\" \"fact\"))"
+                     "(def alias fold-session) (alias \"k\" \"fact\")"
+                     "(defn fold-session [k s] (alias k s)) (fold-session \"k\" \"fact\")"])]
+            (eval! host (+ 3 n) source)
+            (let [frame (receive! host)]
+              (expect (= "session.fold_session" (:tool frame)))
+              (expect (= {:key "k" :gist "fact"} (:args frame)))
+              (expect (not (contains? frame :fold_span)))
+              (send! host {:id (:id frame) :value "ok"})
+              (expect (= "ok" (get-in (receive! host) [:value :value])))))))))
+
 (defdescribe session-guidance
   (it "explains denied network calls without changing other errors"
       (with-peer
@@ -977,9 +1046,7 @@
       (with-peer
         (fn [host]
           (hello! host)
-          (configure-shell! host 2 1 [{:id "session.fold_session" :path ["session" "fold_session"]
-                                       :params (mapv #(hash-map :name % :kind "positional_or_keyword" :required true)
-                                                     ["key" "gist"])}])
+          (configure-shell! host 2 1 [fold-tool])
           (let [descriptor (json/parse-string (slurp "vis-runtime.json") true)
                 example (get-in descriptor [:session :presentation :fold_call])]
             (eval! host 3 (str/replace (second (str/split example #"`")) "{scope}" "\"t1\"")))
