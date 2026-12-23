@@ -258,8 +258,8 @@
 (defn- attachments-text [value] (rows-text value attachment-line))
 
 (defn- iterations-line [row]
-  (let [used (field row "iterations_used") budget (field row "iteration_budget")]
-    (when (and (integer? used) (integer? budget)) (str used "/" budget " iterations"))))
+  (let [used (field row "iterations_used")]
+    (when (integer? used) (str used " iterations"))))
 
 (defn- record-text
   "One head line of the child, then its result, error and open questions."

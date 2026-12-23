@@ -169,12 +169,12 @@
                                 {"id" "b2" "filename" "notes.md" "size" 1536}]))))
 
   (it "prints the record of a child"
-      (expect (= (str "a18 · completed · 42/100 iterations\n"
+      (expect (= (str "a18 · completed · 42 iterations\n"
                       "result Compact prints done\n"
                       "error stopped at tool")
                  (results/text "council.record"
                                {"id" "a18" "session_id" "s1" "status" "completed"
-                                "iterations_used" 42 "iteration_budget" 100
+                                "iterations_used" 42
                                 "result" "Compact prints done\nsecond line"
                                 "error" "stopped at tool\nstack"})))
       (expect (= "s1 · running\nquestion Can I push?" 
