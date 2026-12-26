@@ -59,13 +59,9 @@ Use these functions to call the host:
   Do not print, store, or return a masked answer. It is for use in the trusted
   extension only.
 - `setting` reads a setting declared in the extension contract. `getenv` reads
-  the effective value of a declared environment name. `host-env` reads that
-  name from the host process only. It returns `nil` if the host has no value
-  and reports an error for an undeclared name. It does not read `.env`
-  files or configured environment sources.
-- `config` reads an effective Vis config value. It accepts the strings
-  `"python.environment"` (`"project"` or `"shared"`) and
-  `"python.dependency_sync"` (`"auto"` or `"never"`). Other keys are not available.
+  a name that `permissions.env` declares. `host-env` reads that name from the
+  host process only. It returns `nil` if the host has no value and reports an
+  error for an undeclared name. It does not read `.env` files.
 - `hook-env` returns a map with string keys for the current tool call. It
   includes the changes from the call's hooks and the session scratch variables,
   if available. A `nil` value means to unset the variable. Use the map in the
@@ -74,24 +70,22 @@ Use these functions to call the host:
 - `attach-file!` adds an absolute file path to the call. A file over the
   attachment limit stays on disk as a reference. Use `attach-bytes!` for data
   that is not in a file. `notify!` sends a notice to the session.
-- `run-process!` runs a literal argument vector in the session jail with one
-  output stream. Its `:timeout` stops the process after that many seconds.
-  `shell!` starts a managed shell in the same jail. Its options include `:cwd`,
-  `:env`, `:read-only`, `:read-write`, `:shell-id`, `:wait` (the initial wait in
-  seconds, at most 30) and `:timeout` (stop the process after that many
-  seconds). Give absolute paths for
-  both grant options. Use `:read-only` for an extension toolchain. Vis checks
-  these paths as it checks Python extension read grants. The jail's deny rules
-  still apply. Do not select grant paths from tool inputs. A wait that ends
-  before the shell exits does not stop it.
-- `shell-wait` takes an owned shell ID and seconds. Use zero to read its current
-  state. `shell-attach` returns a live owned shell or `nil`. `shell-cancel!`
-  stops an owned shell. A shell snapshot includes `:id`, `:exit`, `:stdout`,
-  `:stderr` and `:status`. `:exit`, `:stdout` and `:stderr` are `nil` while the
-  shell runs. `(shell-output id)` reads the whole text so far, and
-  `(shell-output id :stderr)` reads the other stream. Vis stops owned shells
-  when it closes the extension scope. Do not start a process outside the jail
-  as a fallback.
+- `shell!` starts a shell command in the session. The gateway runs it, so it
+  outlives the tool call and shows in the session. Options: `:cwd`, `:env`,
+  `:args` (literal words after the command), `:id` (a name to find it again),
+  `:stdin`, `:is-tty`, `:is-stdin-open`, `:wait` (give it this many seconds to
+  end first) and `:timeout` (stop it after this many seconds).
+  `:is-jailed true` runs it in the session jail, and `:allow-read-write` then
+  adds absolute paths under the scratch directory or a declared grant.
+- `run-process!` takes a literal argument vector and the options of `shell!`,
+  and waits for the end.
+- `shell-wait` takes a shell ID and seconds: zero reads the state now, `nil`
+  waits without a limit. A wait that ends first does not stop the shell.
+  `shell-attach` finds a shell by ID or start name, or returns `nil`.
+  `shell-send!` writes to its input and `shell-cancel!` stops it.
+- A shell has `:id`, `:pid`, `:status`, `:exit`, `:stdout` and `:stderr`. The last
+  three are `nil` while it runs. `(shell-output id)` reads the whole text so
+  far, and `(shell-output id :stderr)` reads the other stream.
 - `speech!` takes an operation and an options map. The operations are `:voices`,
   `:speak`, `:transcribe`, `:add-voice`, `:update-voice`, and `:remove-voice`.
   Use `:base64` for audio data. Speech uses the gateway's speech engines.

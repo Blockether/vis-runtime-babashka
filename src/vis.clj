@@ -247,17 +247,16 @@
   [line]
   (context/call! :provider-auth-print (str line)))
 
-(defn getenv "Read an environment variable declared by this extension." [name] (context/call! :env name))
+(defn getenv
+  "Read an environment variable that the extension declares in permissions.env.
+   The gateway starts the worker with these variables."
+  [name]
+  (System/getenv (str name)))
 
 (defn host-env
   "Read a declared name from the host process, not from the session root."
   [name]
   (context/call! :host-env name))
-
-(defn config
-  "Read python.environment or python.dependency_sync from the effective Vis config."
-  [key]
-  (context/call! :config key))
 
 (defn hook-env
   "Return the per-call environment delta and the session scratch variables."
@@ -319,16 +318,24 @@
   (let [row (context/call! :ask (seconds-opts opts {:timeout :timeout-ms}))]
     {:status (keyword (get row "status")) :value (get row "value")}))
 
-(defn run-process!
-  "Run an argument vector in the session jail with merged output.
-   :timeout stops the process after that many seconds."
-  ([argv] (run-process! argv {}))
-  ([argv opts] (context/call! :process [argv (seconds-opts opts {:timeout :timeout-ms})])))
+(defn- shell-call!
+  "Call one shell route of the session. The gateway runs the shells of extensions."
+  [method tail opts]
+  (let [response (http/request! context/*context* method (str "/v1/sessions/" (session-id) "/shell" tail) opts)
+        value (http/response-data response)]
+    (when (<= 400 (:status response))
+      (throw (ex-info (or (get value "detail") (get value "title") "The shell call failed.")
+                      {:code (get value "code") :status (:status response)})))
+    value))
 
 (defn shell-output
-  "Read the whole text of :stdout or :stderr of an owned shell, also while it runs."
+  "Read the whole text of :stdout or :stderr of a shell, also while it runs."
   ([id] (shell-output id :stdout))
-  ([id stream] (shell-text/whole #(context/call! :shell-output [id %]) (name stream))))
+  ([id stream]
+   (shell-text/whole (fn [{:keys [stream offset limit]}]
+                       (shell-call! :get (str "/" id "/output")
+                                    {:query (str "stream=" stream "&offset=" offset "&limit=" limit)}))
+                     (name stream))))
 
 (defn- shell-stream
   "The text of a stream after the shell ends. Read the whole text if the host cut it."
@@ -339,38 +346,74 @@
 
 (defn- shell-handle
   [row]
-  (when row
-    {:id (get row "id")
-     :exit (get row "exit")
-     :stdout (shell-stream row "stdout")
-     :stderr (shell-stream row "stderr")
-     :status (keyword (get row "status"))
-     :command (get row "command")
-     :cwd (get row "cwd")
-     :pid (get row "pid")}))
-
-(defn shell!
-  "Start a jailed shell. Give absolute paths in :read-only and :read-write.
-   :wait is the initial wait in seconds, at most 30. :timeout stops the process
-   after that many seconds."
-  ([command] (shell! command {}))
-  ([command opts]
-   (shell-handle (context/call! :shell [command (seconds-opts opts {:wait :wait-ms :timeout :timeout-ms})]))))
+  {:id (get row "id")
+   :exit (get row "exit")
+   :stdout (shell-stream row "stdout")
+   :stderr (shell-stream row "stderr")
+   :status (keyword (get row "status"))
+   :command (get row "command")
+   :cwd (get row "cwd")
+   :pid (get row "pid")})
 
 (defn shell-wait
-  "Wait up to timeout seconds for an owned shell. Use 0 to poll without waiting."
+  "Wait up to timeout seconds for a shell to end. Use 0 to read its state now, and nil to wait without a limit."
   [id timeout]
-  (shell-handle (context/call! :shell-wait [id timeout])))
+  (let [deadline (some-> (millis timeout) (* 1000000) (+ (System/nanoTime)))]
+    (loop []
+      (let [left (if deadline (quot (- deadline (System/nanoTime)) 1000000) 1000)
+            row (shell-call! :get (str "/" id) {:query (str "wait_ms=" (max 0 (min 1000 left)))})]
+        (if (and (= "running" (get row "status")) (pos? left))
+          (recur)
+          (shell-handle row))))))
+
+(defn shell!
+  "Start a shell command in the session. :wait gives it that many seconds to end first.
+   :timeout stops it after that many seconds. Also takes :id, :args, :cwd, :env, :stdin, :is-tty,
+   :is-stdin-open, :is-jailed and :allow-read-write."
+  ([command] (shell! command {}))
+  ([command opts]
+   (let [opts (seconds-opts opts {})
+         row (shell-call! :post "" {:body (assoc (dissoc opts :wait) :command command)})]
+     (if (:wait opts)
+       (shell-wait (get row "id") (:wait opts))
+       (shell-handle row)))))
+
+(defn run-process!
+  "Run an argument vector and wait for it to end. Takes the options of shell!.
+   :timeout stops the process after that many seconds."
+  ([argv] (run-process! argv {}))
+  ([[program & args] opts]
+   (let [windows? (str/starts-with? (System/getProperty "os.name") "Windows")
+         command (if windows?
+                   (str "& '" (str/replace program "'" "''") "'")
+                   (str "'" (str/replace program "'" "'\"'\"'") "'"))]
+     (shell-wait (:id (shell! command (assoc opts :args (vec args)))) nil))))
 
 (defn shell-attach
-  "Attach to a live shell that this extension owns, or return nil."
-  [shell-id]
-  (shell-handle (context/call! :shell-attach shell-id)))
+  "Return the shell with this ID or start name, or nil if there is none."
+  [id]
+  (try (shell-wait id 0)
+       (catch clojure.lang.ExceptionInfo e
+         (when-not (= 404 (:status (ex-data e))) (throw e)))))
+
+(defn shell-list
+  "List the shells of this extension in the session."
+  []
+  (mapv shell-handle (get (shell-call! :get "" nil) "shell")))
+
+(defn shell-send!
+  "Send text to the input of a shell. Start the shell with :is-tty true or :is-stdin-open true.
+   :is-enter true adds a newline, and :is-last true closes the input after the text."
+  ([id text] (shell-send! id text {}))
+  ([id text {:keys [is-enter is-last]}]
+   (shell-call! :post (str "/" id "/input") {:body {:text text :is-enter (boolean is-enter) :is-last (boolean is-last)}})
+   nil))
 
 (defn shell-cancel!
-  "Request that Vis stop an owned shell and its descendants."
+  "Stop a shell and its child processes."
   [id]
-  (context/call! :shell-cancel id))
+  (shell-call! :post (str "/" id "/stop") {:body {}})
+  nil)
 
 (defn- speech-value
   [value]
@@ -513,11 +556,6 @@
   "Return the absolute path to the extension's project in the calling session."
   []
   (context/call! :project-root nil))
-
-(defn python-runtime
-  "Return the paths and launcher arguments for the Python runtime that Vis uses."
-  []
-  (speech-value (context/call! :python-runtime nil)))
 
 (defn state-get
   "Read a value from the extension's persistent store, or return default."
@@ -700,13 +738,3 @@
   ([target version]
    (let [[id filename media-type size] (context/call! :attachment-show [target version])]
      {:id id :filename filename :media-type media-type :size size})))
-
-(defn shell-list
-  "List the shells this extension owns in the current session."
-  []
-  (mapv shell-handle (context/call! :shell-list nil)))
-
-(defn shell-send!
-  "Send text to the input of an owned shell. Start the shell with :is-tty true."
-  [id text]
-  (speech-value (context/call! :shell-send [id {:text text}])))
