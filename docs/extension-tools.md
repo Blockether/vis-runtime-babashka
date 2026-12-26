@@ -59,9 +59,10 @@ Use these functions to call the host:
   Do not print, store, or return a masked answer. It is for use in the trusted
   extension only.
 - `setting` reads a setting declared in the extension contract. `getenv` reads
-  a name that `permissions.env` declares. `host-env` reads that name from the
-  host process only. It returns `nil` if the host has no value and reports an
-  error for an undeclared name. It does not read `.env` files.
+  a name that `permissions.env` declares, from the Vis configuration, the
+  project's `.env` files or the gateway. `host-env` reads that name from the
+  gateway process only. It returns `nil` if there is no value and reports an
+  error for an undeclared name.
 - `hook-env` returns a map with string keys for the current tool call. It
   includes the changes from the call's hooks and the session scratch variables,
   if available. A `nil` value means to unset the variable. Use the map in the

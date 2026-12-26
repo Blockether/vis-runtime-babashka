@@ -248,10 +248,10 @@
   (context/call! :provider-auth-print (str line)))
 
 (defn getenv
-  "Read an environment variable that the extension declares in permissions.env.
-   The gateway starts the worker with these variables."
+  "Read an environment variable that permissions.env declares, or nil if it has no value.
+   Vis takes it from its configuration, the project's .env files or the gateway's environment."
   [name]
-  (System/getenv (str name)))
+  (context/call! :env name))
 
 (defn host-env
   "Read a declared name from the host process, not from the session root."

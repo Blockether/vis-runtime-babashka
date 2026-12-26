@@ -15,6 +15,7 @@
     "caller",
     "context-detached",
     "context-provider",
+    "env",
     "gateway-request",
     "hook-env",
     "host-env",
