@@ -722,6 +722,7 @@
             (eval! host 3 (str recipe " (task/wait kids \"one\")"))
             (let [request (receive! host)]
               (expect (= "council.run" (:tool request)))
+              (expect (every? #(not (str/blank? (:title %))) (get-in request [:args :tasks])))
               (send! host {:id (:id request) :value [{:id "a1" :token "t"}]}))
             (expect (= {:handles [{:id "a1" :token "t"}] :mode "one"}
                        (shell-reply! host "task_wait" {:done [0] :pending [] :outcomes [{:state "done"}]})))
