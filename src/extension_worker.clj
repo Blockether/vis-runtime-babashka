@@ -62,7 +62,7 @@
                       (send! {:id id :error {:code (or (:code (ex-data e))
                                                       (when (= :vis/unsupported (:type (ex-data e))) "unsupported")
                                                       "worker-error")
-                                            :message (or (ex-message e) "The extension operation failed.")}}))
+                                            :message (or (wire/error-text e) "The extension operation failed.")}}))
         cancelled {"code" "cancelled" "message" "The call was cancelled."}]
     (letfn [(host-call [call token service payload]
               (let [result (promise)]
@@ -148,7 +148,7 @@
                                                 (:reply bound)))
                                    "stop" (locking lock (reset! stopped true) nil)
                                    (throw (ex-info "Unknown extension operation." {:code "unsupported"})))}))
-                (catch Exception e (send-error! id e))))]
+                (catch Throwable e (send-error! id e))))]
       (binding [*out* *err* *in* (java.io.StringReader. "")]
         (try
           (loop []

@@ -110,6 +110,24 @@
           (expect (= {:id 2 :value {:bound ["context" "probe"]}} (next-frame! host)))
           (stop! host 3))))
 
+  (it "names an error that has no text, and goes on after a failed assertion"
+      (with-peer
+        (fn [{:keys [dir] :as host}]
+          (spit (fs/file dir "fixture.clj")
+                (str "(ns fixture (:require [vis :as vis])) (vis/defasync empty-list [] (nth [] 1))"
+                     " (vis/defasync zero [] (/ 1 0)) (defn direct {:vis/async true} [] (assert false))"))
+          (request! host {:id 1 :op "hello" :role "extension" :protocol_version 1 :limits {}})
+          (next-frame! host)
+          (request! host {:id 2 :op "bind" :package_dir (str dir) :implementation "fixture.clj#fixture"
+                          :declaration {:tools (mapv #(hash-map :id % :parameters []) ["empty-list" "zero" "direct"])}})
+          (expect (nil? (:error (next-frame! host))))
+          (doseq [[id target message] [[3 "empty-list" "IndexOutOfBoundsException"]
+                                       [4 "direct" "AssertionError: Assert failed: false"]
+                                       [5 "zero" "ArithmeticException: Divide by zero"]]]
+            (request! host {:id id :op "call" :call target :target target :kind "tool" :arguments {}})
+            (expect (= {:id id :error {:code "worker-error" :message message}} (next-frame! host))))
+          (stop! host 6))))
+
   (it "distinguishes a null service value from a missing reply field"
       (with-peer
         (fn [{:keys [dir] :as host}]

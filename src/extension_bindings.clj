@@ -2,7 +2,8 @@
   (:require [babashka.classpath :as cp]
             [clojure.java.io :as io]
             [clojure.string :as str]
-            [edamame.core :as reader])
+            [edamame.core :as reader]
+            [vis.internal.wire :as wire])
   (:import [java.nio.charset StandardCharsets]))
 
 (defn locator
@@ -77,7 +78,7 @@
         ["Two declaration IDs map to the same handler."]
         :else (into [] (comp (remove names) (map #(str "Missing declared handler " % "."))) required)))
     (catch Throwable e
-      (let [message (str "Cannot inspect the extension entry: " (ex-message e))]
+      (let [message (str "Cannot inspect the extension entry: " (wire/error-text e))]
         [(subs message 0 (min 4096 (count message)))]))))
 
 (defn bind!

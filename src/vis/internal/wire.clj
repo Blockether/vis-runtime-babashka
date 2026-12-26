@@ -1,6 +1,14 @@
 (ns vis.internal.wire
   (:require [clojure.string :as str]))
 
+(defn error-text
+  "The text of an error, or nil. The class names an error of the JVM: many have no text."
+  [^Throwable e]
+  (let [text (ex-message e)]
+    (cond (instance? clojure.lang.ExceptionInfo e) (not-empty text)
+          (str/blank? text) (.getSimpleName (class e))
+          :else (str (.getSimpleName (class e)) ": " text))))
+
 (defn- wire-key
   [k]
   (cond (or (keyword? k) (symbol? k)) (let [k

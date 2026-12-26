@@ -646,6 +646,39 @@
             (expect (= "eval_error" (:code fault)))
             (expect (= 21 (get-in fault [:span :start])))))))
 
+  (it "names the error and the place in this block that failed"
+      (with-peer
+        (fn [host]
+          (hello! host)
+          (configure! host)
+          (eval! host 3 "(defn old [x]\n  (nth x 9)) nil")
+          (expect (= "ok" (get-in (receive! host) [:value :status])))
+          (doseq [[id source message failed]
+                  [[4 "(def é 1)\n(let [a 1\n      b (nth [a] 3)]\n  b)"
+                    "IndexOutOfBoundsException" "(nth [a] 3)"]
+                   [5 "(defn f [x]\n  (/ x 0))\n(def y (f 1))" "ArithmeticException: Divide by zero" "(/ x 0)"]
+                   [6 "(def z\n  (old [1]))" "IndexOutOfBoundsException" "(def z\n  (old [1]))"]
+                   [7 "(let [a 1]\n  @(future (/ a 0)))" "ArithmeticException: Divide by zero" "(/ a 0)"]
+                   [8 "(do\n  (throw (ex-info \"bad\" {})))" "bad" "(throw (ex-info \"bad\" {}))"]
+                   [9 "(def ok 1)\n(let [a 1]\n  (missing a))" "Unable to resolve symbol: missing" "(missing a)"]
+                   [10 "(def ok 1)\n(let [a 1\n      b (+ a 1]\n  b)"
+                    "Unmatched delimiter: ], expected: ) to match ( at [3 9]" "(+ a 1]"]
+                   [11 "(def ok 1)\n(let [a 1]\n  (assert (= a 2)))"
+                    "AssertionError: Assert failed: (= a 2)" "(let [a 1]\n  (assert (= a 2)))"]
+                   ;; The place depends on where the stack ends.
+                   [12 "(defn r [x] (inc (r x)))\n(r 1)" "StackOverflowError" nil]
+                   [13 "(let [a 1]\n  (try (/ a 0) (catch Exception e (throw (ex-info (str (class e)) {})))))"
+                    "class java.lang.ArithmeticException"
+                    "(throw (ex-info (str (class e)) {}))"]]]
+            (eval! host id source)
+            (let [{:keys [status fault]} (:value (receive! host))
+                  {:keys [start end]} (:span fault)]
+              (expect (= ["error" "eval_error" message] [status (:code fault) (:message fault)]))
+              (expect (= failed (when (and end failed)
+                                  (String. (java.util.Arrays/copyOfRange (.getBytes ^String source "UTF-8")
+                                                                         (int start) (int end))
+                                           "UTF-8")))))))))
+
   (it "refuses an oversize chunk from its header alone"
       (let [path (System/getenv "VIS_SESSION_PIPE_FIXTURE")
             hex (if path (:oversize_header_hex (json/parse-string (slurp path) true))

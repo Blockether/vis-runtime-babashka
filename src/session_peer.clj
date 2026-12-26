@@ -1,11 +1,11 @@
 (ns session-peer
   "The session peer. The reader admits requests; workers evaluate and transfer state."
-  (:require [clojure.string :as str]
-            [session-eval :as guest-eval]
+  (:require [session-eval :as guest-eval]
             [session-state :as state]
             [session-tools :as tools]
             [session-wire :as wire]
-            [vis.internal.session-process :as processes])
+            [vis.internal.session-process :as processes]
+            [vis.internal.wire :refer [error-text]])
   (:import [java.io BufferedInputStream BufferedReader ByteArrayInputStream OutputStream OutputStreamWriter StringReader]
            [java.nio.charset StandardCharsets]
            [java.util.concurrent ArrayBlockingQueue]))
@@ -16,26 +16,19 @@
 (defn- check! [condition code message]
   (when-not condition (wire/fail! code message)))
 
-(defn- error [peer code message]
+(defn- fault [peer code message]
   {:code code :message (or (not-empty (wire/clip (or (not-empty message) "The request failed.")
                                                    (min 4096 (get @(:limits peer) "metadata_bytes")))) "?")})
 
 (defn- exception-fault [peer fallback e]
   (let [code (:code (ex-data e))]
-    (error peer (if (and (string? code) (<= 1 (wire/size code) 128)) code fallback) (ex-message e))))
+    (fault peer (if (and (string? code) (<= 1 (wire/size code) 128)) code fallback) (error-text e))))
 
 (defn- reply! [peer id value]
   (wire/send! peer :urgent {:id id :value value} false))
 
 (defn- fault! [peer id code message]
-  (wire/send! peer :urgent {:id id :error (error peer code message)} false))
-
-(defn- byte-at [source line column]
-  (when (and (pos-int? line) (pos-int? column))
-    (let [lines (str/split source #"\n" -1) n (dec line)]
-      (when-let [text (get lines n)]
-        (+ (reduce + (map #(inc (wire/size %)) (take n lines)))
-           (wire/size (subs text 0 (min (count text) (dec column)))))))))
+  (wire/send! peer :urgent {:id id :error (fault peer code message)} false))
 
 (defn- denied-socket? [e]
   (some (fn [cause]
@@ -45,15 +38,15 @@
         (take 8 (take-while some? (iterate ex-cause e)))))
 
 (defn- eval-fault [peer source at e]
-  (let [{:keys [line column end-line end-column]} at
-        start (byte-at source line column)
-        end (byte-at source end-line end-column)]
-    (cond-> (if (denied-socket? e)
-              (error peer "eval_error"
+  (let [{:keys [error place]} (guest-eval/failure e *file*)
+        [start end] (or (guest-eval/place-span source place) at)
+        bytes-to #(wire/size (subs source 0 %))]
+    (cond-> (if (denied-socket? error)
+              (fault peer "eval_error"
                      (str "Network access denied. Direct access to the Vis gateway is blocked. "
                           "Use the functions in bb. Run (apropos \"session\") to find them."))
-              (exception-fault peer "eval_error" e))
-      (and start end (<= start end)) (assoc :span {:start start :end end}))))
+              (exception-fault peer "eval_error" error))
+      end (assoc :span {:start (bytes-to start) :end (bytes-to end)}))))
 
 (defn- append-output!
   [{:keys [lock active limits] :as peer} ticket stream ^bytes raw off len]
@@ -127,7 +120,7 @@
       (let [src (source-text! peer source input) at (atom nil)]
         (with-open [^OutputStreamWriter out (output-writer peer ticket "stdout")
                     ^OutputStreamWriter err (output-writer peer ticket "stderr")]
-          (binding [*ns* guest *file* (or name "<session>") *out* out *err* err
+          (binding [*ns* guest *file* (or name (str "<block " (:id ticket) ">")) *out* out *err* err
                     *in* (BufferedReader. (StringReader. ""))
                     guest-eval/*at* at tools/*ticket* ticket
                     processes/*call* (tools/shell-invoker peer (:revision ticket))]
@@ -140,7 +133,9 @@
                                  (keep-definition! definitions (if (:name entry) (assoc entry :function @v) entry)))
                                v))]
                 (assoc (render peer value) :status "ok"))
-              (catch Throwable e {:status "error" :fault (eval-fault peer src @at e)}))))))))
+              ;; The mark asks Babashka for the place of the error. It works only as the one catch;
+              ;; an error that Babashka does not wrap goes on to `start-eval!`.
+              (catch ^:sci/error Exception e {:status "error" :fault (eval-fault peer src @at e)}))))))))
 
 (defn- finish-eval! [{:keys [active phase] :as peer} ticket result reusable?]
   ;; The wait thread calls this after join. A timed-out CPU block is never reused.
@@ -150,7 +145,7 @@
           result (cond
                    @(:interrupted ticket) {:status "interrupted"}
                    (and (pos? pending) (= "ok" (:status result)))
-                   {:status "error" :fault (error peer "unawaited_call" "Deref, gather or cancel every tool call.")}
+                   {:status "error" :fault (fault peer "unawaited_call" "Deref, gather or cancel every tool call.")}
                    :else result)]
       (reset! active nil)
       (when-not reusable? (swap! phase assoc :closing true))
@@ -198,7 +193,7 @@
                                       clean? (every? (partial settled? existing thread current)
                                                      (keys (Thread/getAllStackTraces)))
                                       report (if clean? @result
-                                                 {:status "error" :fault (error peer "background_work" "Native background work outlived eval.")})]
+                                                 {:status "error" :fault (fault peer "background_work" "Native background work outlived eval.")})]
                                   (locking lock (finish-eval! peer ticket report clean?)))
                                 (catch Throwable _ (System/exit 1))))]
     (swap! phase assoc :evaluated true)
@@ -232,7 +227,7 @@
                        #(try (let [result (try {:value (run!)}
                                                (catch Exception e {:error (exception-fault peer "invalid_state" e)}))
                                    result (try (wire/encode! @json result (get @limits "metadata_bytes") false) result
-                                               (catch Exception _ {:error (error peer "metadata_limit" "Checkpoint metadata exceeds its limit.")}))
+                                               (catch Exception _ {:error (fault peer "metadata_limit" "Checkpoint metadata exceeds its limit.")}))
                                    poisoned? (and restore? (contains? result :error))]
                                (locking lock
                                  (swap! phase assoc :busy false :closing poisoned?)

@@ -2,14 +2,14 @@
   (:require [clojure.string :as str]
             [session-wire :as wire])
   (:import [clojure.lang LineNumberingPushbackReader]
-           [java.io StringReader]))
+           [java.io PushbackReader StringReader]
+           [java.util.concurrent ExecutionException]))
 
 (def ^:private eof (Object.))
 
 (def ^:dynamic *at*
-  "An atom with the position of the form that is being evaluated, or nil.
-   A failed block names this form, because Babashka gives a runtime error no
-   position of its own."
+  "An atom with the `[start end]` offsets of the form that is being evaluated, or nil.
+   A failed block names this form when the error gives no place in the block."
   nil)
 
 (def ^:dynamic *form-text*
@@ -104,6 +104,39 @@
              (every? #(or (and (= 'import head) (symbol? %)) (literal-spec? %)) (rest form)))
         {:source source}))))
 
+(defn- read-form [r]
+  (binding [*read-eval* false]
+    (read {:eof eof :read-cond :allow :features #{:bb}} r)))
+
+(defn failure
+  "The error that a person reads as `:error`, and as `:place` the `[line column]` in `file`
+   that failed. Babashka wraps an error once with the deepest place that it knows,
+   and a future wraps it once more."
+  [e file]
+  (loop [e e place nil]
+    (let [{:keys [type line column edamame/opened-delimiter-loc] at :file} (ex-data e)
+          cause (ex-cause e)
+          here (when (= file at) [line column])]
+      (cond
+        ;; An unknown place reads as 1:1.
+        (and cause (= :sci/error type)) (recur cause (if (contains? #{nil [1 1]} here) place here))
+        (and cause (instance? ExecutionException e)) (recur cause place)
+        (and here (= :sci.error/parse type))
+        {:error e :place (if-let [{:keys [row col]} opened-delimiter-loc] [row col] here)}
+        :else {:error e :place place}))))
+
+(defn place-span
+  "The `[start end]` offsets of the form at `[line column]`, or of the rest of its line."
+  [^String source [line column]]
+  (when-let [start (offset (line-starts source) line column)]
+    (when (< -1 start (count source))
+      (let [text (subs source start)]
+        [start (try
+                 (with-open [r (PushbackReader. (StringReader. text))]
+                   (read-form r)
+                   (- (count source) (count (slurp r))))
+                 (catch Exception _ (+ start (count (first (str/split-lines text))))))]))))
+
 (defn read-block
   "Read and consume each form in order. Return the last result."
   [guest source consume!]
@@ -111,8 +144,8 @@
     (with-open [r (LineNumberingPushbackReader. (StringReader. source))]
       (binding [*ns* guest]
         (loop [result nil]
-          (let [form (binding [*read-eval* false]
-                       (read {:eof eof :read-cond :allow :features #{:bb}} r))]
+          (when *at* (reset! *at* nil))
+          (let [form (read-form r)]
             (if (identical? eof form)
               result
               (let [at (some-> (form-at form)
@@ -122,6 +155,6 @@
                     end (offset starts (:end-line at) (:end-column at))
                     text (when (and start end (<= 0 start end (count source)))
                            (subs source start end))]
-                (when *at* (reset! *at* at))
+                (when (and *at* text) (reset! *at* [start end]))
                 (recur (binding [*form-text* text *fold-site* (fold-site form text source start)]
                          (consume! form)))))))))))
