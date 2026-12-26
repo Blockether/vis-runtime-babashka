@@ -22,7 +22,7 @@
                 {:strs [id] :as row} methods]
             [(str namespace "." id) row])))
 
-(def ^:private runtime-callbacks ["activation" "context" "prompt"])
+(def ^:private runtime-callbacks ["activation" "context"])
 
 (defn callbacks
   [declaration]
@@ -108,13 +108,10 @@
                                                      (and (var? v) (fn? @v))))
                                                  runtime-callbacks)))
           callbacks (into {} (map (juxt identity resolve!)) callback-ids)
-          directive #(some-> (get vars %) deref)
-          prompt (directive 'vis-prompt)
-          grants (directive 'vis-grants)]
+          grants (some-> (get vars 'vis-grants) deref)]
       {:tools tools :callbacks callbacks
        :setting-readers (into {} (keep (fn [{:strs [id]}]
                                          (when-let [reader (get callbacks (str "settings/" id "/read"))] [id reader])))
                               (get declaration "settings"))
        :reply (cond-> {:bound (sort (into (set (keys tools)) (keys callbacks)))}
-                (some? prompt) (assoc :prompt prompt)
                 (some? grants) (assoc :grants grants))})))

@@ -24,5 +24,5 @@
   "implementations": {
     "babashka": "babashka/extension.bb#vis-greeter.core"
   },
-  "prompt": "Use the greeting tool to return a greeting."
+  "prompt": "`greeter/greet` returns a greeting. Give it one name."
 }

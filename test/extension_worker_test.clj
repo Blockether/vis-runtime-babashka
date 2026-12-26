@@ -96,6 +96,20 @@
                      (set [(next-frame! host) (next-frame! host)])))
           (stop! host 5))))
 
+  (it "answers bind with only the names and the grants"
+      ;; The host refuses a bind reply with any other field, and then no extension loads.
+      (with-peer
+        (fn [{:keys [dir] :as host}]
+          (spit (fs/file dir "fixture.clj")
+                (str "(ns fixture (:require [vis :as vis])) (def vis-prompt \"Old text\")"
+                     " (vis/defasync prompt [_] \"Old text\") (vis/defasync context [_] \"Today\") (vis/defasync probe [] 1)"))
+          (request! host {:id 1 :op "hello" :role "extension" :protocol_version 1 :limits {}})
+          (next-frame! host)
+          (request! host {:id 2 :op "bind" :package_dir (str dir) :implementation "fixture.clj#fixture"
+                          :declaration {:tools [{:id "probe" :parameters []}] :context {:description "Today"}}})
+          (expect (= {:id 2 :value {:bound ["context" "probe"]}} (next-frame! host)))
+          (stop! host 3))))
+
   (it "distinguishes a null service value from a missing reply field"
       (with-peer
         (fn [{:keys [dir] :as host}]

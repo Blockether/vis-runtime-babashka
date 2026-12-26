@@ -10,8 +10,8 @@ A grouped ID such as `people.greet_user` binds `people--greet-user`.
 Define each handler with `vis/defasync` or `vis/defasync-` for a private Var. The worker refuses
 synchronous handlers at bind.
 
-Set `vis-prompt` to add text for Babashka. The worker returns that text at bind time.
-Vis appends the text to the common `prompt` in the declaration.
+The fixed text for the model is `prompt` in the declaration. Vis reads it without
+starting the extension. For text that changes, bind a `context` callback.
 
 Vis passes required parameters by position in contract order. If the tool has
 optional parameters, Vis always passes one final map. It uses hyphenated
@@ -122,17 +122,16 @@ Add callback rows to `vis-extension.json`. Bind by callback ID. For example,
     (when (= "(println :draft)" (get block "code"))
       {:marker :block :reason "Use a final value, not the draft marker."})))
 
-(vis/defasync- prompt [env]
+(vis/defasync- context [env]
   (str "Work in " (get env "session_root") "."))
 ```
 
 - Slash commands receive `args`, `raw`, `channel`, `session_id`,
   `session_root`, and `project_root`. Return text or a map with `:status`,
   `:title`, `:body`, and `:data`. Use `:status :error` to report a refusal.
-- `:context {:fn #'context-data}` returns a map to merge into the model's
-  session data. `:activation {:fn #'active}` returns whether to use the
-  extension. Both get the same environment fields as the prompt. A prompt
-  returns text; its audience is `:all`, `:leader`, or `:subagent`.
+- Vis calls `context` before each turn. Return text of at most 16 KiB, or `nil`
+  for none. `activation` returns whether to use the extension. Both get the
+  same environment fields.
 - Operation hooks use `:before` or `:after`. A synchronous `:before` hook can
   allow a call with `nil`, block it with `{:marker :block :reason "..."}`, or
   add variables with `{:marker :env :env {"NAME" "value"}}`. An `:after` hook

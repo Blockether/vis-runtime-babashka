@@ -36,8 +36,8 @@ Write tool IDs, parameters, result schemas, and tool help in `vis-extension.json
 `babashka/bb.edn`. Use `{}` if you have no dependencies or source directories.
 
 Vis reads the declaration at install time without running the script. At activation, the worker
-loads the script and checks the handlers. Set `vis-prompt` in the namespace to add text for this
-runtime. Vis appends that text to the common `prompt`.
+loads the script and checks the handlers. The text for the model is `prompt` in
+`vis-extension.json`.
 
 ## Install and test the extension
 
