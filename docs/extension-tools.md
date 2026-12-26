@@ -86,8 +86,10 @@ Use these functions to call the host:
   before the shell exits does not stop it.
 - `shell-wait` takes an owned shell ID and seconds. Use zero to read its current
   state. `shell-attach` returns a live owned shell or `nil`. `shell-cancel!`
-  stops an owned shell. A shell snapshot includes `:id`, `:exit`, `:out`,
-  and `:status`; `:exit` is `nil` while the shell runs. Vis stops owned shells
+  stops an owned shell. A shell snapshot includes `:id`, `:exit`, `:stdout`,
+  `:stderr` and `:status`. `:exit`, `:stdout` and `:stderr` are `nil` while the
+  shell runs. `(shell-output id)` reads the whole text so far, and
+  `(shell-output id :stderr)` reads the other stream. Vis stops owned shells
   when it closes the extension scope. Do not start a process outside the jail
   as a fallback.
 - `speech!` takes an operation and an options map. The operations are `:voices`,

@@ -310,7 +310,7 @@
    ["get"] ['([id]) "Look up a shell job by ID."]
    ["remove"] ['([id]) "Remove a finished job and its log."]
    ["wait"] ['([jobs] [jobs opts]) "Wait for jobs with :mode :first or :all and a :timeout in seconds."]
-   ["logs"] ['([job opts]) "Read one page of a job log."]
+   ["output"] ['([job]) "Read the whole :stdout and :stderr so far, also while the job runs."]
    ["send"] ['([job text] [job text opts]) "Send text to a job. Pass :eof true to close input."]
    ["cancel"] ['([job]) "Cancel a shell job."]})
 

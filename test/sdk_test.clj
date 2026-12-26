@@ -54,6 +54,15 @@
                                     (vis/bus-poll! "s1" 2)
                                     (vis/poll-input! "f1")
                                     (vis/ask! {:prompt "Go?" :timeout 0.037}))))))
+  (it "gives both streams of a shell and reads the whole text of a cut one"
+      (let [seen (atom nil)
+            row {"id" "t1" "exit" 0 "status" "exited" "stdout" "a… cut …a" "stdout_omitted_chars" 9
+                 "stderr" "warn" "stderr_omitted_chars" 0}]
+        (expect (= [[:shell-wait ["t1" 0]]
+                    [:shell-output ["t1" {:stream "stdout" :offset 0 :limit 262144}]]]
+                   (record-calls {:shell-wait row :shell-output {"text" "the whole text" "next" 14 "size" 14}}
+                                 #(reset! seen (vis/shell-wait "t1" 0)))))
+        (expect (= ["the whole text" "warn" :exited] ((juxt :stdout :stderr :status) @seen)))))
   (it "refuses millisecond option names"
       (expect (= "Unknown option :timeout-ms. Use :timeout in seconds."
                  (try (record-calls (constantly nil) #(vis/ask! {:prompt "Go?" :timeout-ms 5}))

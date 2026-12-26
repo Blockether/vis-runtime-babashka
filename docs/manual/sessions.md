@@ -76,10 +76,9 @@ Extension calls return handles. Use
 
 On Windows use `powershell` and `powershell/wait`. The default wait is 10 seconds.
 Use `:wait nil` to wait for exit. A wait timeout leaves the command running.
-Read output with `(bash/logs build {:offset 0})`: it returns one page as a map with
-`:text`, `:offset`, `:next_offset` and `:is_eof`. Read the next page at its
-`:next_offset`, and pick a stream with `{:stream :err}`. Stop the command with
-`(bash/cancel build)`.
+`@build` waits for exit and gives `:exit`, `:stdout` and `:stderr`. Each is the whole
+text of its stream. `(bash/output build)` gives the text so far without waiting.
+Stop the command with `(bash/cancel build)`.
 `(bash/list)` gives the IDs of the tasks that this session can still reach.
 Pass one keyword map to select a page. For example,
 `(bash/list {:summary true :status :running :offset 10 :limit 10})` skips the first

@@ -331,15 +331,16 @@
       (when (seq lines) (str/join "\n" lines)))))
 
 (defn- shell-text
-  "The exit line of a finished shell task, then its output and its error."
+  "The exit line of a finished shell task, then its output and its error.
+   A result of the process library has :out and :err."
   [value]
   (when (map? value)
     (let [code (field value "exit") pid (field value "pid")]
       (when (integer? code)
         (let [head (join [(if (zero? code) "✓ exit 0" (str "✗ exit " code))
                           (when (integer? pid) (str "pid " pid))])
-              err (text-lines (field value "err"))]
-          (str/join "\n" (concat [head] (text-lines (field value "out"))
+              [out err] (map #(text-lines (or (field value %1) (field value %2))) ["stdout" "stderr"] ["out" "err"])]
+          (str/join "\n" (concat [head] out
                                   (when err (cons "stderr:" (map #(str "  " %) err))))))))))
 
 (defn- shell-wait-text [value]

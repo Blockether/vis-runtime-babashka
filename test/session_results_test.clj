@@ -206,10 +206,12 @@
 
   (it "prints a shell task with its output and error"
       (expect (= "✓ exit 0\nall good\nstderr:\n  warn"
-                 (results/text "bash" {:exit 0 :out "all good\n" :err "warn"})))
+                 (results/text "bash" {:exit 0 :stdout "all good\n" :stderr "warn"})))
       (expect (= "✗ exit 101 · pid 4821\n  src/main.rs:42:13 error[E0308]"
                  (results/text "bash" {:exit 101 :pid 4821
-                                       :out "  src/main.rs:42:13 error[E0308]\n" :err ""})))
+                                       :stdout "  src/main.rs:42:13 error[E0308]\n" :stderr ""})))
+      ;; The process library names its streams :out and :err.
+      (expect (= "✓ exit 0\nall good" (results/text "bash" {:exit 0 :out "all good\n" :err nil})))
       (expect (= "2 done · 1 running"
                  (results/text "bash_wait" {:done [1 2] :pending [3]}))))
 

@@ -4,6 +4,7 @@
             [clojure.string :as str]
             [vis.internal.context :as context]
             [vis.internal.http :as http]
+            [vis.internal.shell-text :as shell-text]
             [vis.ui]
             [vis.ui.app]
             [vis.ui.canvas]
@@ -324,12 +325,25 @@
   ([argv] (run-process! argv {}))
   ([argv opts] (context/call! :process [argv (seconds-opts opts {:timeout :timeout-ms})])))
 
+(defn shell-output
+  "Read the whole text of :stdout or :stderr of an owned shell, also while it runs."
+  ([id] (shell-output id :stdout))
+  ([id stream] (shell-text/whole #(context/call! :shell-output [id %]) (name stream))))
+
+(defn- shell-stream
+  "The text of a stream after the shell ends. Read the whole text if the host cut it."
+  [row stream]
+  (if (pos? (get row (str stream "_omitted_chars") 0))
+    (shell-output (get row "id") stream)
+    (get row stream)))
+
 (defn- shell-handle
   [row]
   (when row
     {:id (get row "id")
      :exit (get row "exit")
-     :out (get row "out")
+     :stdout (shell-stream row "stdout")
+     :stderr (shell-stream row "stderr")
      :status (keyword (get row "status"))
      :command (get row "command")
      :cwd (get row "cwd")
@@ -691,12 +705,6 @@
   "List the shells this extension owns in the current session."
   []
   (mapv shell-handle (context/call! :shell-list nil)))
-
-(defn shell-logs
-  "Read one page of output from an owned shell. Set :offset, :lines, or :limit.
-   Use :next-offset from the result to read the next page."
-  ([id] (shell-logs id {}))
-  ([id opts] (speech-value (context/call! :shell-logs [id opts]))))
 
 (defn shell-send!
   "Send text to the input of an owned shell. Start the shell with :is-tty true."

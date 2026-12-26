@@ -747,9 +747,9 @@
                                                {:finished [{:snapshot {:status "exited" :pid 431 :exit 7
                                                                        :stdout "partial" :stdout_omitted_chars 8
                                                                        :stderr "error"}}]}))))
-              (expect (= {:handle handle :operation "logs"
-                          :options {:stream "stdout" :offset 0 :max_pages 1000000}}
-                         (shell-reply! host "shell_operation" "complete stdout")))
+              (expect (= {:handle handle :operation "read_text"
+                          :options {:stream "stdout" :offset 0 :limit 262144}}
+                         (shell-reply! host "shell_operation" {:text "complete stdout" :next 15 :size 15})))
               (expect (= {:exit 7 :out "complete stdout" :err "error"}
                          (get-in (receive! host) [:value :value]))))))))
 
@@ -770,8 +770,15 @@
               (expect (= {:handle handle :operation "send" :options {:text text :is_enter false :is_last last?}}
                          (shell-reply! host "shell_operation" {}))))
             (expect (= [handle] (:handles (shell-reply! host "shell_wait"
-                                             {:finished [{:snapshot {:status "exited" :exit 0 :out "combined"}}]}))))
-            (expect (= [431 0 "combined"] (let [reply (receive! host)] (or (get-in reply [:value :value]) reply))))))))
+                                             {:finished [{:snapshot {:status "exited" :exit 0 :stdout "comb" :stderr "ined"}}]}))))
+            ;; Only the bytes of the merged stream keep the order of both. A character can cross two pages.
+            (doseq [[offset raw eof?] [[0 [195] false] [1 [169 33] true]]]
+              (expect (= {:handle handle :operation "read_bytes" :options {:stream "out" :offset offset}}
+                         (shell-reply! host "shell_operation"
+                                       {:base64 (.encodeToString (java.util.Base64/getEncoder)
+                                                                 (byte-array (map unchecked-byte raw)))
+                                        :next (+ offset (count raw)) :eof eof?}))))
+            (expect (= [431 0 "é!"] (let [reply (receive! host)] (or (get-in reply [:value :value]) reply))))))))
 
   (it "keeps repeated starts separate and cancels only the chosen task"
       (with-peer
@@ -916,21 +923,20 @@
                      (shell-reply! host "shell_operation" {:id "t7" :token "owned" :snapshot {:status "running" :pid 431
                                                                                              :command "cargo test"}})))
           (expect (= 431 (get-in (receive! host) [:value :value])))
-          (eval! host 5 (str "(" shell-verb "/logs t7 {:offset 1024})"))
-          (expect (= {:handle {:id "t7" :token "owned"} :operation "logs"
-                      :options {:stream "out" :offset 1024}}
-                     (shell-reply! host "shell_operation"
-                                   {:__vis_page__ {:text "later" :next_offset 2048
-                                                   :data {:offset 1024 :is_eof false}}})))
-          (expect (= {:text "later" :offset 1024 :next_offset 2048 :is_eof false}
-                     (get-in (receive! host) [:value :value])))
+          (eval! host 5 (str "(" shell-verb "/output t7)"))
+          (doseq [[options page] [[{:stream "stdout" :offset 0 :limit 262144} {:text "one\n" :next 4 :size 8}]
+                                  [{:stream "stdout" :offset 4 :limit 262144} {:text "two\n" :next 8 :size 8}]
+                                  [{:stream "stderr" :offset 0 :limit 262144} {:text "" :next 0 :size 0}]]]
+            (expect (= {:handle {:id "t7" :token "owned"} :operation "read_text" :options options}
+                       (shell-reply! host "shell_operation" page))))
+          (expect (= {:stdout "one\ntwo\n" :stderr ""} (get-in (receive! host) [:value :value])))
           (eval! host 6 (str "(" shell-verb "/remove \"t1\")"))
           (expect (= {:operation "remove" :options {:id "t1"}} (shell-reply! host "shell_operation" false)))
           (expect (false? (get-in (receive! host) [:value :value])))
-          ;; Get takes an ID, and logs takes one options map.
+          ;; Get takes an ID, and output takes a job.
           (eval! host 7 (str "(" shell-verb "/get \"\")"))
           (expect (= "invalid_args" (get-in (receive! host) [:value :fault :code])))
-          (eval! host 8 (str "(" shell-verb "/logs t7 :err)"))
+          (eval! host 8 (str "(" shell-verb "/output \"t7\")"))
           (expect (= "invalid_args" (get-in (receive! host) [:value :fault :code])))))))
 
 (defdescribe public-shell
@@ -949,18 +955,31 @@
                      (shell-reply! host "shell_wait" {:done [] :pending [0] :finished [] :steered true})))
           (expect (= [true true] (get-in (receive! host) [:value :value])))))))
 
+  (it "gives the whole output of a finished job and reads a cut text once"
+    (with-peer
+      (fn [host]
+        (hello! host)
+        (configure-shell! host 2 1 shell-tools)
+        (eval! host 3 (str "(let [p (" shell-verb " \"loud\" {:wait nil})] [(count (:stdout @p)) (count (:stdout @p)) (:stderr @p)])"))
+        (shell-reply! host "shell" {:id "t1" :token "owned"
+                                    :snapshot {:status "exited" :exit 0 :stdout "a… cut …a" :stdout_omitted_chars 99
+                                               :stderr "warn" :stderr_omitted_chars 0}})
+        (expect (= "read_text" (:operation (shell-reply! host "shell_operation"
+                                                         {:text (apply str (repeat 100 "a")) :next 100 :size 100}))))
+        (expect (= [100 100 "warn"] (get-in (receive! host) [:value :value]))))))
+
   (it "binds the platform shell without a public session namespace"
     (with-peer
       (fn [host]
         (hello! host)
         (configure-shell! host 2 1 shell-tools)
         (let [verb shell-verb]
-          (eval! host 3 (str "(do (assert (nil? (resolve 'session/shell))) (def p (" verb " \"long\")) (:out @p))"))
+          (eval! host 3 (str "(do (assert (nil? (resolve 'session/shell))) (def p (" verb " \"long\")) (:stdout @p))"))
           (expect (= "long" (get-in (shell-reply! host "shell" {:id "t1" :token "owned" :snapshot {:status "running"}}) [:options :command])))
           (expect (= 10 (:timeout (shell-reply! host "shell_wait" {:done [] :pending [0] :finished []}))))
           (expect (= {:handles [{:id "t1" :token "owned"}] :timeout 600}
                      (shell-reply! host "shell_wait"
-                                   {:done [0] :pending [] :finished [{:snapshot {:status "done" :exit 0 :out "hello"}}]})))
+                                   {:done [0] :pending [] :finished [{:snapshot {:status "done" :exit 0 :stdout "hello"}}]})))
           (expect (= "hello" (get-in (receive! host) [:value :value]))))))))
 
 (def fold-tool

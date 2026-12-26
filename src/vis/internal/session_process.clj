@@ -4,8 +4,9 @@
             [clojure.java.io :as io]
             [clojure.java.shell :as java-shell]
             [clojure.string :as str]
-            [session-results :as results])
-  (:import [java.io ByteArrayInputStream InputStream OutputStream StringReader]
+            [session-results :as results]
+            [vis.internal.shell-text :as shell-text])
+  (:import [java.io ByteArrayInputStream ByteArrayOutputStream InputStream OutputStream StringReader]
            [java.nio.charset StandardCharsets]
            [java.util Base64]))
 
@@ -42,7 +43,7 @@
   (let [{id "id" token "token" snapshot "snapshot"} descriptor]
     (when-not (and (string? id) (string? token))
       (throw (ex-info "The shell reply has no ID and token." {:code "invalid_shell"})))
-    {:handle {:id id :token token} :snapshot (atom (or snapshot {}))}))
+    {:handle {:id id :token token} :snapshot (atom (or snapshot {})) :texts (atom {})}))
 
 (defn- live? [snapshot]
   (contains? #{nil "starting" "running"} (get snapshot "status")))
@@ -55,12 +56,32 @@
           (recur))
       @snapshot)))
 
+(defn- text
+  "The whole text of stdout or stderr. A running command is read again each time."
+  [{:keys [handle snapshot texts]} stream]
+  (let [shown @snapshot running? (live? shown)]
+    (or (get @texts stream)
+        (when-not (or running? (pos? (get shown (str stream "_omitted_chars") 0)))
+          (get shown stream ""))
+        (let [whole (shell-text/whole #(operation handle "read_text" %) stream)]
+          (when-not running? (swap! texts assoc stream whole))
+          whole))))
+
 (defn- text! [task stream]
-  (let [snapshot (wait! task)]
-    (if (or (pos? (get snapshot (str stream "_omitted_chars") 0))
-            (and (= stream "out") (false? (get snapshot "is_eof"))))
-      (operation (:handle task) "logs" {:stream stream :offset 0 :max_pages 1000000})
-      (get snapshot stream ""))))
+  (wait! task)
+  (text task stream))
+
+(defn- merged!
+  "Both streams in the order of their bytes. Only a byte read has that order."
+  [{:keys [handle] :as task}]
+  (wait! task)
+  (let [raw (ByteArrayOutputStream.)]
+    (loop [offset 0]
+      (let [{:strs [base64 next eof]} (operation handle "read_bytes" {:stream "out" :offset offset})]
+        (.writeBytes raw (.decode (Base64/getDecoder) ^String base64))
+        (if (or eof (<= next offset))
+          (.toString raw StandardCharsets/UTF_8)
+          (recur next))))))
 
 (defn- stream [text]
   (let [source (delay (ByteArrayInputStream. (.getBytes ^String @text StandardCharsets/UTF_8)))]
@@ -176,7 +197,7 @@
         task (recorded (host "shell" {:options options}))
         pid (get-in @(:snapshot task) ["pid"])
         stdin (when pipe? (input-stream task))
-        stdout (deliver-output! out *out* out-file (delay (text! task (if (= err :out) "out" "stdout"))))
+        stdout (deliver-output! out *out* out-file (delay (if (= err :out) (merged! task) (text! task "stdout"))))
         stderr (deliver-output! err *err* err-file (delay (text! task "stderr")))
         result (delay (let [snapshot (wait! task)
                             value {:pid (or (get snapshot "pid") pid) :cmd cmd :in stdin
@@ -275,8 +296,7 @@
   (deref [_]
     (let [snapshot (wait! task)]
       (results/hint "bash" {:pid (get snapshot "pid") :exit (or (get snapshot "exit") -9)
-                            :out (get snapshot "stdout" (get snapshot "out" ""))
-                            :err (get snapshot "stderr" "")}))))
+                            :stdout (text task "stdout") :stderr (text task "stderr")}))))
 
 (defmethod print-method ShellJob [job ^java.io.Writer w]
   (.write w ^String (str (if (live? @(:snapshot (:task job))) "running" "done")
@@ -326,23 +346,11 @@
       (throw (ex-info "The shell remove did not report a result." {:code "invalid_shell"})))
     removed))
 
-(defn- log-page
-  "One page of a task log. The host reports the offset of the next page."
-  [job opts]
-  (when-not (or (nil? opts) (map? opts))
-    (throw (ex-info "Give the log options as one keyword map." {:code "invalid_args"})))
-  (let [reply (operation (:handle (task-of job)) "logs"
-                         (cond-> {:stream (name (or (:stream opts) :out))}
-                           (:offset opts) (assoc :offset (:offset opts))
-                           (:limit opts) (assoc :limit (:limit opts))))
-        page (get reply "__vis_page__")]
-    (when-not (map? page)
-      (throw (ex-info "The shell log reply holds no page." {:code "invalid_shell"})))
-    (let [data (get page "data")]
-      {"text" (get page "text" "")
-       "offset" (get data "offset" 0)
-       "next_offset" (get page "next_offset")
-       "is_eof" (get data "is_eof")})))
+(defn- output
+  "The whole output so far, also while the job runs."
+  [job]
+  (let [task (task-of job)]
+    {:stdout (text task "stdout") :stderr (text task "stderr")}))
 
 (def shell-api
   {[] start-job
@@ -350,7 +358,7 @@
    ["get"] get-task
    ["remove"] remove-task
    ["wait"] wait-jobs
-   ["logs"] log-page
+   ["output"] output
    ["send"] (fn [job text & [opts]]
               (operation (:handle (task-of job)) "send"
                          {:text text :is_enter false :is_last (boolean (:eof opts))}))
