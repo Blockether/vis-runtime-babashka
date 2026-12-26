@@ -1,5 +1,6 @@
 (ns sdk-test
-  (:require [cheshire.core :as json]
+  (:require [babashka.fs :as fs]
+            [cheshire.core :as json]
             [lazytest.core :refer [defdescribe expect it]]
             [org.httpkit.server :as server]
             [vis]
@@ -91,7 +92,8 @@
                                        #(vis/run-process! ["git" "log" "it's"] {:cwd "/w" :timeout 60}))]
         (expect (= ["the whole text" "warn" :exited 0] ((juxt :stdout :stderr :status :exit) shell)))
         (expect (= ["post" "/v1/sessions/s1/shell"
-                    {:command "'git'" :args ["log" "it's"] :cwd "/w" :timeout 60}] (first calls)))
+                    {:command (if (fs/windows?) "& 'git'" "'git'") :args ["log" "it's"]
+                     :cwd "/w" :timeout 60}] (first calls)))
         (expect (= 3 (count calls)))))
   (it "sends input, stops, lists and finds a shell"
       (let [[_ calls] (shell-calls {} #(do (vis/shell-send! "t1" "y" {:is-enter true}) (vis/shell-cancel! "t1")))]
