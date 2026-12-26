@@ -26,7 +26,7 @@
         (expect (str/includes? core "(vis/defs)"))
         (expect (str/includes? core "(show "))
         (expect (str/includes? core "(grep "))
-        (expect (str/includes? core "in a `def` and print only the lines"))
+        (expect (str/includes? core "in a `def`. Print only the lines"))
         (expect (not (str/includes? core "(read-session ")))
         (expect (str/includes? core "checkpoint"))
         (expect (str/includes? core "vis/roots"))
@@ -48,11 +48,11 @@
                   (binding [*ns* (create-ns 'prompt-example)]
                     (refer-clojure)
                     (eval setup)
-                    (with-out-str (eval (read-string code)))))]
-        (expect (= "a hit\nb hit\n"
+                    (str/split-lines (with-out-str (eval (read-string code))))))]
+        (expect (= ["a hit" "b hit"]
                    (run '(def hits "a hit\na test hit\nb hit")
                      (recipe :core "(run! println"))))
-        (expect (= "an error\n"
+        (expect (= ["an error"]
                    (run '(def p (delay {:stdout "fine\nan error\nfine"}))
                      (recipe :capabilities "(run! println"))))))
 
