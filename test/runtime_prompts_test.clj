@@ -26,6 +26,7 @@
         (expect (str/includes? core "(vis/defs)"))
         (expect (str/includes? core "(show "))
         (expect (str/includes? core "(grep "))
+        (expect (str/includes? core "in a `def` and print only the lines"))
         (expect (not (str/includes? core "(read-session ")))
         (expect (str/includes? core "checkpoint"))
         (expect (str/includes? core "vis/roots"))
@@ -37,6 +38,23 @@
         (expect (str/includes? capabilities "(gather "))
         (expect (str/includes? capabilities "{{#shell_on}}"))
         (expect (every? #{"shell" "shell_setting" "shell_on" "windows"} facts))))
+
+  (it "gives line filters that run without a require"
+      (let [prompts (get-in (descriptor) [:session :prompts])
+            recipe (fn [part start]
+                     (first (filter #(str/starts-with? % start)
+                                    (take-nth 2 (rest (str/split (get prompts part) #"`"))))))
+            run (fn [setup code]
+                  (binding [*ns* (create-ns 'prompt-example)]
+                    (refer-clojure)
+                    (eval setup)
+                    (with-out-str (eval (read-string code)))))]
+        (expect (= "a hit\nb hit\n"
+                   (run '(def hits "a hit\na test hit\nb hit")
+                     (recipe :core "(run! println"))))
+        (expect (= "an error\n"
+                   (run '(def p (delay {:stdout "fine\nan error\nfine"}))
+                     (recipe :capabilities "(run! println"))))))
 
   (it "names a bound verb in every guide"
       (let [guides (get-in (descriptor) [:session :presentation :guides])
