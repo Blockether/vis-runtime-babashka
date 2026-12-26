@@ -349,6 +349,7 @@
     (System/setOut System/err)
     (binding [*ns* guest] (refer 'clojure.core))
     (processes/install!)
+    (tools/install-deref!)
     (create-ns 'vis)
     (binding [*ns* guest] (refer 'session-tools :only '[gather]))
     (intern 'vis 'cancel tools/cancel-handle)

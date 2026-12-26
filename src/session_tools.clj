@@ -128,9 +128,21 @@
 (defn cancel-handle [handle]
   (when-let [f (::cancel (meta handle))] (f)))
 
-(defn gather
+(defn- waits? [x]
+  (or (instance? IDeref x) (instance? java.util.concurrent.Future x)))
+
+(defn install-deref!
+  "Let `@` before a tool call work for each tool: a value that needs no wait is its own result."
+  []
+  (alter-var-root #'clojure.core/deref
+                  (fn [wait]
+                    (fn
+                      ([x] (if (waits? x) (wait x) x))
+                      ([x ms value] (if (waits? x) (wait x ms value) x))))))
+
+(defn- gather-handles
   "Wait for tool handles from this evaluation and return results in order."
-  [& handles]
+  [handles]
   (let [ticket *ticket*
         results (mapv #(when (identical? ticket (::ticket (meta %))) (::result (meta %))) handles)]
     (when-not (and ticket (every? some? results))
@@ -147,6 +159,14 @@
       (catch Throwable e
         (doseq [handle handles] (cancel-handle handle))
         (throw e)))))
+
+(defn gather
+  "Wait for the calls of this evaluation and return their results in order. A result that
+  needs no wait goes through as it is, so each tool call can be an argument."
+  [& calls]
+  (let [handle? #(contains? (meta %) ::ticket)
+        results (zipmap (filter handle? calls) (gather-handles (filter handle? calls)))]
+    (mapv #(cond (handle? %) (get results %) (waits? %) (deref %) :else %) calls)))
 
 (defn close-calls! [peer ticket]
   (let [calls @(:calls ticket)]

@@ -338,6 +338,18 @@
               (send! host {:id id :value (:word args)})))
           (expect (= (mapv str (range 20)) (get-in (receive! host) [:value :value]))))))
 
+  (it "takes @ and gather for each call, also when its result needs no wait"
+      (with-peer
+        (fn [host]
+          (hello! host)
+          (configure! host)
+          (eval! host 3 (str "[@\"text\" @{:a 1} @(delay 2) (deref (promise) 1 :late)"
+                             " (gather \"text\" (demo/echo \"a\") (delay 3))]"))
+          (let [{:keys [id args]} (receive! host)]
+            (send! host {:id id :value (:word args)}))
+          (expect (= ["text" {:a 1} 2 "late" ["text" "a" 3]]
+                     (get-in (receive! host) [:value :value]))))))
+
   (it "installs tools, runs eager calls in parallel, and fences both output streams"
       (with-peer
         (fn [host]
