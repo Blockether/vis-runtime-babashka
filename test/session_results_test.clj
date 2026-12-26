@@ -204,14 +204,32 @@
                                 "outcomes" [{"state" "failed" "message" "failed in tool"
                                              "error" {"code" "x"}}]}))))
 
-  (it "prints a shell task with its output and error"
-      (expect (= "✓ exit 0\nall good\nstderr:\n  warn"
+  (it "prints a shell task as its whole output"
+      ;; A character of the print is the same character of :stdout.
+      (let [out (str/join "\n" (map #(str "  line " % (apply str (repeat 300 "x"))) (range 400)))
+            result (results/hint "bash" {:exit 0 :stdout (str out "\n") :stderr ""})]
+        (expect (= out (results/text "bash" {:exit 0 :stdout (str out "\n") :stderr ""})))
+        (expect (= out (printed result)))
+        ;; In a collection it is one line: how it ended.
+        (expect (= "[✓ exit 0]" (printed [result]))))
+      (expect (= "✓ exit 0" (results/text "bash" {:exit 0 :stdout "\n" :stderr ""})))
+      ;; The process library names its streams :out and :err.
+      (expect (= "all good" (results/text "bash" {:exit 0 :out "all good\n" :err nil}))))
+
+  (it "prints the errors of a shell task and how it failed"
+      (expect (= "all good\n[stderr]\nwarn"
                  (results/text "bash" {:exit 0 :stdout "all good\n" :stderr "warn"})))
-      (expect (= "✗ exit 101 · pid 4821\n  src/main.rs:42:13 error[E0308]"
+      (expect (= "  src/main.rs:42:13 error[E0308]\n✗ exit 101 · pid 4821"
                  (results/text "bash" {:exit 101 :pid 4821
                                        :stdout "  src/main.rs:42:13 error[E0308]\n" :stderr ""})))
-      ;; The process library names its streams :out and :err.
-      (expect (= "✓ exit 0\nall good" (results/text "bash" {:exit 0 :out "all good\n" :err nil})))
+      (let [noise (str/join "\n" (map #(str "Compiling " %) (range 60)))]
+        (expect (= (str "[stderr]\n" noise "\n✗ exit 1")
+                   (results/text "bash" {:exit 1 :stdout "" :stderr noise})))
+        ;; Progress of a command that worked stays short.
+        (expect (str/ends-with? (results/text "bash" {:exit 0 :stdout "" :stderr noise})
+                                "\n… 40 more lines in :stderr"))))
+
+  (it "prints a shell wait as its counts"
       (expect (= "2 done · 1 running"
                  (results/text "bash_wait" {:done [1 2] :pending [3]}))))
 
@@ -267,7 +285,7 @@
 
   (it "prints a changed shell result as data"
       (let [result (results/hint "bash" {:exit 0 :out "yes" :err ""})]
-        (expect (= "✓ exit 0\nyes" (printed result)))
+        (expect (= "yes" (printed result)))
         (expect (= (printed (assoc (with-meta result nil) :out "no"))
                    (printed (assoc result :out "no")))))))
 
@@ -275,10 +293,7 @@
   (it "prints a handle short"
       (expect (= "running · pid 431 · cargo test"
                  (printed (processes/->ShellJob 431 "cargo test"
-                                                {:snapshot (atom {"status" "running"})}))))
-      (expect (= "done · pid 431"
-                 (printed (processes/->ShellJob 431 nil
-                                                {:snapshot (atom {"status" "exited"})}))))))
+                                                {:snapshot (atom {"status" "running"})}))))))
 
 (defdescribe shared-contract
   (it "matches every case of the shared compact-results fixture"

@@ -882,10 +882,14 @@
           (eval! host 4 "(println @p)")
           (shell-reply! host "shell_wait"
                         {:finished [{:snapshot {:status "exited" :exit 0 :stdout "ok" :stderr "warn"}}]})
-          (expect (= (str "✓ exit 0\nok\nstderr:\n  warn" (System/lineSeparator))
+          (expect (= (str "ok\n[stderr]\nwarn" (System/lineSeparator))
                      (:text (receive! host))))
           (expect (= "ok" (get-in (receive! host) [:value :status])))
-          (eval! host 5 "(def agents @(council/members)) (println agents)")
+          ;; A finished handle prints as its result.
+          (eval! host 5 "(println p)")
+          (expect (= (str "ok\n[stderr]\nwarn" (System/lineSeparator)) (:text (receive! host))))
+          (expect (= "ok" (get-in (receive! host) [:value :status])))
+          (eval! host 6 "(def agents @(council/members)) (println agents)")
           (let [frame (receive! host)]
             (expect (= ["invoke" "council.members"] ((juxt :op :tool) frame)))
             (send! host {:id (:id frame)

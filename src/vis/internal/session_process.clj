@@ -299,9 +299,11 @@
                             :stdout (text task "stdout") :stderr (text task "stderr")}))))
 
 (defmethod print-method ShellJob [job ^java.io.Writer w]
-  (.write w ^String (str (if (live? @(:snapshot (:task job))) "running" "done")
-                         " · pid " (:pid job)
-                         (when-let [command (:command job)] (str " · " command)))))
+  ;; A finished job prints as its result, so `(println (bash "git status"))` is enough.
+  (if (live? @(:snapshot (:task job)))
+    (.write w ^String (str "running · pid " (:pid job)
+                           (when-let [command (:command job)] (str " · " command))))
+    (print-method @job w)))
 
 (defn- shell-job
   "The task of a handle. Without a command it prints the one the host recorded."

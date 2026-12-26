@@ -13,6 +13,7 @@
   #{"run_tests" "lint_code" "check_syntax" "format_code"})
 
 (def ^:private text-key ::text)
+(def ^:private head-key ::head)
 (def ^:private data-key ::data)
 
 ;; Printing -------------------------------------------------------------------
@@ -33,11 +34,11 @@
 (defn- head-line [text] (first (str/split-lines text)))
 
 (defn- print-hint [m ^java.io.Writer w plain]
-  (let [text (text-key (meta m))]
+  (let [{text text-key head head-key data data-key} (meta m)]
     (cond
       ;; A changed map keeps its metadata, and its old text would then lie.
-      (and text (= (data-key (meta m)) m))
-      (.write w ^String (if *nested* (head-line text) text))
+      (and text (= data m))
+      (.write w ^String (if *nested* (or head (head-line text)) (force text)))
 
       :else (binding [*nested* true] (plain m w)))))
 
@@ -330,18 +331,42 @@
           lines (remove str/blank? [head (shown (field value "detail"))])]
       (when (seq lines) (str/join "\n" lines)))))
 
-(defn- shell-text
-  "The exit line of a finished shell task, then its output and its error.
-   A result of the process library has :out and :err."
+(defn- shell-head
+  "How a finished shell task ended, or nil for any other value."
   [value]
   (when (map? value)
     (let [code (field value "exit") pid (field value "pid")]
       (when (integer? code)
-        (let [head (join [(if (zero? code) "✓ exit 0" (str "✗ exit " code))
-                          (when (integer? pid) (str "pid " pid))])
-              [out err] (map #(text-lines (or (field value %1) (field value %2))) ["stdout" "stderr"] ["out" "err"])]
-          (str/join "\n" (concat [head] out
-                                  (when err (cons "stderr:" (map #(str "  " %) err))))))))))
+        (join [(if (zero? code) "✓ exit 0" (str "✗ exit " code))
+               (when (integer? pid) (str "pid " pid))])))))
+
+(defn- stream-text
+  "The text of one stream without its last line ends, or nil when it is blank.
+   A result of the process library has :out and :err."
+  [value names]
+  (let [text (some #(field value %) names)]
+    (when (and (string? text) (not (str/blank? text)))
+      (str/replace text #"[\r\n]+\z" ""))))
+
+(defn- shell-text
+  "The whole output of a finished shell task, as `grep` and `show` print theirs.
+   :stdout comes first and unchanged, so a character of the print is the same
+   character of :stdout. :stderr follows when there is any. How the task ended comes
+   last, and only when the output does not already say that it worked."
+  [value]
+  (when-let [head (shell-head value)]
+    (let [worked? (zero? (field value "exit"))
+          out (stream-text value ["stdout" "out"])
+          err (stream-text value ["stderr" "err"])
+          lines (when (and err worked?) (str/split-lines err))
+          extra (- (count lines) (long max-lines))
+          ;; Progress and warnings. The whole text is the reason only after a failure.
+          err (if (pos? extra)
+                (str (str/join "\n" (take max-lines lines)) "\n… " extra " more lines in :stderr")
+                err)]
+      (str/join "\n" (remove nil? [out
+                                   (when err (str "[stderr]\n" err))
+                                   (when-not (and worked? (or out err)) head)])))))
 
 (defn- shell-wait-text [value]
   (when (and (map? value) (or (contains? value "done") (contains? value :done)))
@@ -371,7 +396,6 @@
    "record" record-text
    "publish" publish-text
    "task_wait" done-text
-   "bash" shell-text
    "bash_wait" shell-wait-text
    "repl_eval" repl-eval-text
    "repl_start" repl-session-text
@@ -446,6 +470,7 @@
   (try
     (when (string? tool)
       (or (project-text tool value)
+          (when (= "bash" (verb tool)) (shell-text value))
           (let [tool (verb tool)
                 op (when (map? value) (get ops (get value "op")))
                 short (if op
@@ -458,7 +483,10 @@
 (defn hint
   "Keep project summaries in print metadata, outside the result fields."
   [tool value]
-  (if-let [short (text tool value)]
-    (let [data (if (project-text tool value) (dissoc value "text") value)]
-      (vary-meta data assoc text-key short data-key data))
-    value))
+  (if-let [head (when (= "bash" tool) (shell-head value))]
+    ;; An output can be long. Make its print only when someone prints it.
+    (vary-meta value assoc text-key (delay (shell-text value)) head-key head data-key value)
+    (if-let [short (text tool value)]
+      (let [data (if (project-text tool value) (dissoc value "text") value)]
+        (vary-meta data assoc text-key short data-key data))
+      value)))
