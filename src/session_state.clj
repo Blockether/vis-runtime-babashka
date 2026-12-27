@@ -138,7 +138,8 @@
         (let [form (first @forms)
               checked (guest-eval/definition form source)]
           (when (and checked (= name (:name checked)))
-            (binding [*ns* guest]
+            ;; An own file name, so an error names this helper and not another one.
+            (binding [*ns* guest *file* (str "<restored " (or name source) ">")]
               (let [value (eval form)]
                 (if name (assoc entry :function @value) entry)))))))
     (catch Throwable _ nil)))

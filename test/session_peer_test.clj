@@ -669,7 +669,8 @@
                   [[4 "(def é 1)\n(let [a 1\n      b (nth [a] 3)]\n  b)"
                     "IndexOutOfBoundsException" "(nth [a] 3)"]
                    [5 "(defn f [x]\n  (/ x 0))\n(def y (f 1))" "ArithmeticException: Divide by zero" "(/ x 0)"]
-                   [6 "(def z\n  (old [1]))" "IndexOutOfBoundsException" "(def z\n  (old [1]))"]
+                   ;; The span is the call in this block, the message names the helper of an earlier block.
+                   [6 "(def z\n  (old [1]))" "IndexOutOfBoundsException\nin old: (nth x 9))" "(def z\n  (old [1]))"]
                    [7 "(let [a 1]\n  @(future (/ a 0)))" "ArithmeticException: Divide by zero" "(/ a 0)"]
                    [8 "(do\n  (throw (ex-info \"bad\" {})))" "bad" "(throw (ex-info \"bad\" {}))"]
                    [9 "(def ok 1)\n(let [a 1]\n  (missing a))" "Unable to resolve symbol: missing" "(missing a)"]
@@ -690,6 +691,30 @@
                                   (String. (java.util.Arrays/copyOfRange (.getBytes ^String source "UTF-8")
                                                                          (int start) (int end))
                                            "UTF-8")))))))))
+
+  (it "names the line of a project file that failed"
+      (let [dir (fs/create-temp-dir {:prefix "vis fault"})
+            path (fn [name text] (let [file (str (fs/path dir name))] (spit file text) file))
+            helper (path "helper.clj" "(defn inner [row]\n  (let [v (nth row 9)]\n    v))\n(defn outer [row]\n  (inner row))\n")
+            broken (path "broken.clj" "(def a 1)\n(def b (inc 1]\n")]
+        (try
+          (with-peer
+            (fn [host]
+              (hello! host)
+              (configure! host)
+              (eval! host 3 (str "(load-file " (pr-str helper) ") nil"))
+              (expect (= "ok" (get-in (receive! host) [:value :status])))
+              (doseq [[id source message]
+                      [[4 "(outer [1])" (str "IndexOutOfBoundsException\nin " helper ":2: (let [v (nth row 9)]")]
+                       [5 (str "(load-file " (pr-str broken) ")")
+                        (str "Unmatched delimiter: ], expected: ) to match ( at [2 8]\nin " broken ":2: (def b (inc 1]")]
+                       ;; Data of the user is not a place.
+                       [6 (str "(throw (ex-info \"bad\" " (pr-str {:file helper :line 1}) "))") "bad"]]]
+                (eval! host id source)
+                (let [fault (get-in (receive! host) [:value :fault])]
+                  (expect (some? (:span fault)))
+                  (expect (= message (:message fault)))))))
+          (finally (fs/delete-tree dir)))))
 
   (it "refuses an oversize chunk from its header alone"
       (let [path (System/getenv "VIS_SESSION_PIPE_FIXTURE")
@@ -1159,7 +1184,22 @@
             (expect (= {:id 3 :value {}} (receive! host)))
             (eval! host 4 (str "[kept (helper) (.exists (clojure.java.io/file " (pr-str probe) "))]"))
             (expect (= [7 "ok" false] (get-in (receive! host) [:value :value])))))))
-)
+
+  (it "names the restored helper that failed, not another one on the same line"
+      (let [row (fn [name source] (str (json/generate-string {"name" name "definition" source}) "\n"))
+            raw (.getBytes ^String (str (row "one" "(defn one [x]\n  (nth x 1))") (row "two" "(defn two [x]\n  (nth x 2))"))
+                           StandardCharsets/UTF_8)]
+        (with-peer
+          (fn [host]
+            (hello! host)
+            (configure! host)
+            (send! host {:id 3 :op "restore" :codec codec
+                         :source {:bytes (alength ^bytes raw) :sha256 (digest raw)}})
+            (write-bulk! host 3 raw)
+            (expect (= {:id 3 :value {}} (receive! host)))
+            (eval! host 4 "(two [])")
+            (expect (= "IndexOutOfBoundsException\nin two: (nth x 2))"
+                       (get-in (receive! host) [:value :fault :message]))))))))
 
 (defdescribe argument-maps
   (it "keeps colliding aliases and rest names literal"

@@ -1,11 +1,18 @@
 (ns session-eval
-  (:require [clojure.string :as str]
+  (:require [clojure.java.io :as io]
+            [clojure.string :as str]
             [session-wire :as wire])
   (:import [clojure.lang LineNumberingPushbackReader]
            [java.io PushbackReader StringReader]
            [java.util.concurrent ExecutionException]))
 
 (def ^:private eof (Object.))
+
+(def ^:private own-dir
+  "The directory of this runtime. The agent did not write its code."
+  (some-> *file* io/file .getAbsoluteFile .getParentFile))
+
+(def ^:private max-line-chars 200)
 
 (def ^:dynamic *at*
   "An atom with the `[start end]` offsets of the form that is being evaluated, or nil.
@@ -110,20 +117,65 @@
 
 (defn failure
   "The error that a person reads as `:error`, and as `:place` the `[line column]` in `file`
-   that failed. Babashka wraps an error once with the deepest place that it knows,
+   that failed. `:outside` is the `[file line]` that failed when it is not in `file`.
+   Babashka wraps an error once with the deepest place that it knows,
    and a future wraps it once more."
   [e file]
-  (loop [e e place nil]
+  (loop [e e place nil outside nil]
     (let [{:keys [type line column edamame/opened-delimiter-loc] at :file} (ex-data e)
           cause (ex-cause e)
-          here (when (= file at) [line column])]
+          here (when (= file at) [line column])
+          outside (if (and (contains? #{:sci/error :sci.error/parse} type) (string? at) (not here))
+                    [at line]
+                    outside)]
       (cond
         ;; An unknown place reads as 1:1.
-        (and cause (= :sci/error type)) (recur cause (if (contains? #{nil [1 1]} here) place here))
-        (and cause (instance? ExecutionException e)) (recur cause place)
+        (and cause (= :sci/error type)) (recur cause (if (contains? #{nil [1 1]} here) place here) outside)
+        (and cause (instance? ExecutionException e)) (recur cause place outside)
         (and here (= :sci.error/parse type))
         {:error e :place (if-let [{:keys [row col]} opened-delimiter-loc] [row col] here)}
-        :else {:error e :place place}))))
+        :else {:error e :place place :outside outside}))))
+
+(defn- line-text [lines line]
+  (let [text (str/trim (or (first (drop (dec line) lines)) ""))]
+    (subs text 0 (min max-line-chars (count text)))))
+
+(defn- helper-place
+  "The line in the definition of an earlier block. Its number names nothing that the agent sees."
+  [guest definitions [file line]]
+  (some (fn [{:keys [name source]}]
+          (let [{at :file start :line} (some->> name (ns-resolve guest) meta)
+                row (when (and (= file at) (pos-int? start)) (- line start))
+                lines (when (and row (<= 0 row)) (str/split-lines source))]
+            (when (< -1 (or row -1) (count lines))
+              (str "in " name ": " (line-text lines (inc row))))))
+        definitions))
+
+(defn- project-file [path]
+  (let [file (io/file path)]
+    (when (and (.isAbsolute file) (.isFile file)
+               (not (and own-dir (.startsWith (.toPath file) (.toPath own-dir))))
+               (not (re-find #"[/\\]\.(m2|gitlibs)[/\\]" path)))
+      file)))
+
+(defn- shown-path
+  "The path as the agent writes it: from the current directory when it is below it."
+  [file]
+  (let [path (.normalize (.toPath file))
+        cwd (.normalize (.toPath (.getAbsoluteFile (io/file ""))))]
+    (str (if (.startsWith path cwd) (.relativize cwd path) path))))
+
+(defn outside-place
+  "The code outside this block that failed, as `in helper: code` or `in file:line: code`, or nil.
+   The place in this block is then only the call."
+  [guest definitions [file line :as place]]
+  (when (and file (pos-int? line))
+    (or (helper-place guest definitions place)
+        (when-let [found (project-file file)]
+          (str "in " (shown-path found) ":" line
+               (try (with-open [r (io/reader found)] (str ": " (line-text (line-seq r) line)))
+                    ;; The place helps even when the session cannot read the file.
+                    (catch java.io.IOException _ "")))))))
 
 (defn place-span
   "The `[start end]` offsets of the form at `[line column]`, or of the rest of its line."
