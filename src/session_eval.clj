@@ -138,33 +138,31 @@
         :else {:error e :place place :outside outside}))))
 
 (defn- excerpt
-  "The failed `line` with a mark, and its neighbours in the same top-level form.
-   A file has the numbers that `show` gives. In an earlier block they name nothing."
-  [lines line numbered?]
+  "The failed `line` and its neighbours in the same top-level form, as data for the host."
+  [lines line]
   (let [top? #(str/starts-with? % "(")
         [before [failed & after]] (split-at (dec line) (take (+ line context-lines) lines))
         before (if (or (nil? failed) (top? failed)) []
                    (let [near (take-last context-lines before)
                          start (last (keep-indexed (fn [i text] (when (top? text) i)) near))]
                      (drop (or start 0) near)))
-        rows (map-indexed (fn [i text] [(+ (- line (count before)) i) (str/trimr text)])
-                          (concat before (when failed [failed]) (take-while (complement top?) after)))
-        width (count (str (first (last rows))))]
-    (when (some (comp seq second) rows)
-      (str/join (for [[at text] rows]
-                  (str "\n" (if (= at line) "> " "  ")
-                       (when numbered? (format (str "%" width "d\u2502 ") at))
-                       (subs text 0 (min max-line-chars (count text)))))))))
+        rows (concat before (when failed [failed]) (take-while (complement top?) after))]
+    {:text (wire/clip (str/join "\n" (map #(let [text (str/trimr %)] (subs text 0 (min max-line-chars (count text)))) rows))
+                      4096)
+     :start_line (- line (count before))
+     :line line}))
 
-(defn- helper-place
-  "The failed line in the definition of an earlier block."
+(defn- helper-code
+  "The failed line in the definition of an earlier block. Its number in that block names nothing
+   that the agent sees, so the first line here is 1."
   [guest definitions [file line]]
   (some (fn [{:keys [name source]}]
           (let [{at :file start :line} (some->> name (ns-resolve guest) meta)
                 row (when (and (= file at) (pos-int? start)) (- line start))
                 lines (when (and row (<= 0 row)) (str/split-lines source))]
             (when (< -1 (or row -1) (count lines))
-              (str "in " name (excerpt lines (inc row) false)))))
+              (let [{:keys [text start_line line]} (excerpt lines (inc row))]
+                {:name (wire/clip (str name) 1024) :text text :start_line 1 :line (inc (- line start_line))}))))
         definitions))
 
 (defn- project-file [path]
@@ -181,17 +179,16 @@
         cwd (.normalize (.toPath (.getAbsoluteFile (io/file ""))))]
     (str (if (.startsWith path cwd) (.relativize cwd path) path))))
 
-(defn outside-place
-  "The code outside this block that failed: `in helper` or `in file:line` and its lines, or nil.
-   The place in this block is then only the call."
+(defn outside-code
+  "The code outside this block that failed, or nil. The place in this block is then only the call."
   [guest definitions [file line :as place]]
   (when (and file (pos-int? line))
-    (or (helper-place guest definitions place)
+    (or (helper-code guest definitions place)
         (when-let [found (project-file file)]
-          (str "in " (shown-path found) ":" line
-               (try (with-open [r (io/reader found)] (excerpt (line-seq r) line true))
-                    ;; The place helps even when the session cannot read the file.
-                    (catch java.io.IOException _ nil)))))))
+          (assoc (try (with-open [r (io/reader found)] (excerpt (line-seq r) line))
+                      ;; The place helps even when the session cannot read the file.
+                      (catch java.io.IOException _ {:text "" :start_line line :line line}))
+                 :path (wire/clip (shown-path found) 4096))))))
 
 (defn place-span
   "The `[start end]` offsets of the form at `[line column]`, or of the rest of its line."

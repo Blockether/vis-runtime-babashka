@@ -669,8 +669,8 @@
                   [[4 "(def é 1)\n(let [a 1\n      b (nth [a] 3)]\n  b)"
                     "IndexOutOfBoundsException" "(nth [a] 3)"]
                    [5 "(defn f [x]\n  (/ x 0))\n(def y (f 1))" "ArithmeticException: Divide by zero" "(/ x 0)"]
-                   ;; The span is the call in this block, the message names the helper of an earlier block.
-                   [6 "(def z\n  (old [1]))" "IndexOutOfBoundsException\nin old\n  (defn old [x]\n>   (nth x 9))" "(def z\n  (old [1]))"]
+                   ;; The span is the call in this block. The test of `:outside` is below.
+                   [6 "(def z\n  (old [1]))" "IndexOutOfBoundsException" "(def z\n  (old [1]))"]
                    [7 "(let [a 1]\n  @(future (/ a 0)))" "ArithmeticException: Divide by zero" "(/ a 0)"]
                    [8 "(do\n  (throw (ex-info \"bad\" {})))" "bad" "(throw (ex-info \"bad\" {}))"]
                    [9 "(def ok 1)\n(let [a 1]\n  (missing a))" "Unable to resolve symbol: missing" "(missing a)"]
@@ -704,17 +704,23 @@
               (configure! host)
               (eval! host 3 (str "(load-file " (pr-str helper) ") nil"))
               (expect (= "ok" (get-in (receive! host) [:value :status])))
-              (doseq [[id source message]
-                      [[4 "(outer [1])" (str "IndexOutOfBoundsException\nin " helper ":2\n"
-                                          "  1│ (defn inner [row]\n> 2│   (let [v (nth row 9)]\n  3│     v))")]
-                       [5 (str "(load-file " (pr-str broken) ")")
-                        (str "Unmatched delimiter: ], expected: ) to match ( at [2 8]\nin " broken ":2\n> 2│ (def b (inc 1]")]
+              (eval! host 4 "(defn old [x]\n  (nth x 9)) nil")
+              (expect (= "ok" (get-in (receive! host) [:value :status])))
+              (doseq [[id source message outside]
+                      [[5 "(outer [1])" "IndexOutOfBoundsException"
+                        {:path helper :text "(defn inner [row]\n  (let [v (nth row 9)]\n    v))" :start_line 1 :line 2}]
+                       [6 (str "(load-file " (pr-str broken) ")")
+                        "Unmatched delimiter: ], expected: ) to match ( at [2 8]"
+                        {:path broken :text "(def b (inc 1]" :start_line 2 :line 2}]
+                       ;; A helper of an earlier block has no path.
+                       [7 "(old [1])" "IndexOutOfBoundsException"
+                        {:name "old" :text "(defn old [x]\n  (nth x 9))" :start_line 1 :line 2}]
                        ;; Data of the user is not a place.
-                       [6 (str "(throw (ex-info \"bad\" " (pr-str {:file helper :line 1}) "))") "bad"]]]
+                       [8 (str "(throw (ex-info \"bad\" " (pr-str {:file helper :line 1}) "))") "bad" nil]]]
                 (eval! host id source)
                 (let [fault (get-in (receive! host) [:value :fault])]
                   (expect (some? (:span fault)))
-                  (expect (= message (:message fault)))))))
+                  (expect (= [message outside] ((juxt :message :outside) fault)))))))
           (finally (fs/delete-tree dir)))))
 
   (it "refuses an oversize chunk from its header alone"
@@ -1199,8 +1205,8 @@
             (write-bulk! host 3 raw)
             (expect (= {:id 3 :value {}} (receive! host)))
             (eval! host 4 "(two [])")
-            (expect (= "IndexOutOfBoundsException\nin two\n  (defn two [x]\n>   (nth x 2))"
-                       (get-in (receive! host) [:value :fault :message]))))))))
+            (expect (= {:name "two" :text "(defn two [x]\n  (nth x 2))" :start_line 1 :line 2}
+                       (get-in (receive! host) [:value :fault :outside]))))))))
 
 (defdescribe argument-maps
   (it "keeps colliding aliases and rest names literal"

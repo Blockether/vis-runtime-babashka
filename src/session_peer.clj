@@ -16,21 +16,13 @@
 (defn- check! [condition code message]
   (when-not condition (wire/fail! code message)))
 
-(defn- fault
-  ([peer code message] (fault peer code message nil))
-  ([peer code message place]
-   (let [max-bytes (min 4096 (get @(:limits peer) "metadata_bytes"))
-         place (when place (str "\n" place))
-         ;; A long message must not push its place out.
-         text (wire/clip (or (not-empty message) "The request failed.")
-                         (max 0 (- max-bytes (wire/size (or place "")))))]
-     {:code code :message (or (not-empty (wire/clip (str text place) max-bytes)) "?")})))
+(defn- fault [peer code message]
+  {:code code :message (or (not-empty (wire/clip (or (not-empty message) "The request failed.")
+                                                   (min 4096 (get @(:limits peer) "metadata_bytes")))) "?")})
 
-(defn- exception-fault
-  ([peer fallback e] (exception-fault peer fallback e nil))
-  ([peer fallback e place]
-   (let [code (:code (ex-data e))]
-     (fault peer (if (and (string? code) (<= 1 (wire/size code) 128)) code fallback) (error-text e) place))))
+(defn- exception-fault [peer fallback e]
+  (let [code (:code (ex-data e))]
+    (fault peer (if (and (string? code) (<= 1 (wire/size code) 128)) code fallback) (error-text e))))
 
 (defn- reply! [peer id value]
   (wire/send! peer :urgent {:id id :value value} false))
@@ -48,14 +40,15 @@
 (defn- eval-fault [peer source at e]
   (let [{:keys [error place outside]} (guest-eval/failure e *file*)
         [start end] (or (guest-eval/place-span source place) at)
+        code (guest-eval/outside-code (:guest peer) @(:definitions peer) outside)
         bytes-to #(wire/size (subs source 0 %))]
     (cond-> (if (denied-socket? error)
               (fault peer "eval_error"
                      (str "Network access denied. Direct access to the Vis gateway is blocked. "
                           "Use the functions in bb. Run (apropos \"session\") to find them."))
-              (exception-fault peer "eval_error" error
-                               (guest-eval/outside-place (:guest peer) @(:definitions peer) outside)))
-      end (assoc :span {:start (bytes-to start) :end (bytes-to end)}))))
+              (exception-fault peer "eval_error" error))
+      end (assoc :span {:start (bytes-to start) :end (bytes-to end)})
+      code (assoc :outside code))))
 
 (defn- append-output!
   [{:keys [lock active limits] :as peer} ticket stream ^bytes raw off len]
