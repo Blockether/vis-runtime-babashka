@@ -670,7 +670,7 @@
                     "IndexOutOfBoundsException" "(nth [a] 3)"]
                    [5 "(defn f [x]\n  (/ x 0))\n(def y (f 1))" "ArithmeticException: Divide by zero" "(/ x 0)"]
                    ;; The span is the call in this block, the message names the helper of an earlier block.
-                   [6 "(def z\n  (old [1]))" "IndexOutOfBoundsException\nin old: (nth x 9))" "(def z\n  (old [1]))"]
+                   [6 "(def z\n  (old [1]))" "IndexOutOfBoundsException\nin old\n  (defn old [x]\n>   (nth x 9))" "(def z\n  (old [1]))"]
                    [7 "(let [a 1]\n  @(future (/ a 0)))" "ArithmeticException: Divide by zero" "(/ a 0)"]
                    [8 "(do\n  (throw (ex-info \"bad\" {})))" "bad" "(throw (ex-info \"bad\" {}))"]
                    [9 "(def ok 1)\n(let [a 1]\n  (missing a))" "Unable to resolve symbol: missing" "(missing a)"]
@@ -705,9 +705,10 @@
               (eval! host 3 (str "(load-file " (pr-str helper) ") nil"))
               (expect (= "ok" (get-in (receive! host) [:value :status])))
               (doseq [[id source message]
-                      [[4 "(outer [1])" (str "IndexOutOfBoundsException\nin " helper ":2: (let [v (nth row 9)]")]
+                      [[4 "(outer [1])" (str "IndexOutOfBoundsException\nin " helper ":2\n"
+                                          "  1│ (defn inner [row]\n> 2│   (let [v (nth row 9)]\n  3│     v))")]
                        [5 (str "(load-file " (pr-str broken) ")")
-                        (str "Unmatched delimiter: ], expected: ) to match ( at [2 8]\nin " broken ":2: (def b (inc 1]")]
+                        (str "Unmatched delimiter: ], expected: ) to match ( at [2 8]\nin " broken ":2\n> 2│ (def b (inc 1]")]
                        ;; Data of the user is not a place.
                        [6 (str "(throw (ex-info \"bad\" " (pr-str {:file helper :line 1}) "))") "bad"]]]
                 (eval! host id source)
@@ -1198,7 +1199,7 @@
             (write-bulk! host 3 raw)
             (expect (= {:id 3 :value {}} (receive! host)))
             (eval! host 4 "(two [])")
-            (expect (= "IndexOutOfBoundsException\nin two: (nth x 2))"
+            (expect (= "IndexOutOfBoundsException\nin two\n  (defn two [x]\n>   (nth x 2))"
                        (get-in (receive! host) [:value :fault :message]))))))))
 
 (defdescribe argument-maps
