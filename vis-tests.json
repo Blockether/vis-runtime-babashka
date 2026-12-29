@@ -30,7 +30,7 @@
   "services": {
     "file": "proof.clj",
     "entry": "proof.clj#proof",
-    "code": "(ns proof (:require [vis :as vis]))\n(vis/defasync proof []\n  (vis/notify! \"Worker notice\" {:level \"success\" :notice-id \"metadata-test\"})\n  (let [caller (vis/caller)\n        models (vis/list-models! {:provider \"one\" :is_available true})\n        dir (vis/temp-dir)\n        file (str dir \"/proof.txt\")\n        host-path (vis/host-env \"PATH\")]\n    (assert (and (string? host-path) (not (empty? host-path))))\n    (assert (try (vis/host-env \"HOME\") false (catch Exception _ true)))\n    (assert (= dir (vis/temp-dir)))\n    (spit file \"write proof\")\n    (assert (= \"write proof\" (slurp file)))\n    [(select-keys caller [:session-id :turn :is-child]) (count models)\n     (str (first (map :id models))) dir]))\n"
+    "code": "(ns proof (:require [vis :as vis]))\n(vis/defasync proof []\n  (vis/notify! \"Worker notice\" {:level \"success\" :notice-id \"metadata-test\"})\n  (let [caller (vis/caller)\n        models (vis/list-models! {:provider \"one\" :is_available true})\n        dir (vis/temp-dir)\n        file (str dir \"/proof.txt\")\n        host-path (vis/host-env \"PATH\")]\n    (assert (and (string? host-path) (not (empty? host-path))))\n    (assert (try (vis/host-env \"HOME\") false (catch Exception _ true)))\n    (assert (= dir (vis/temp-dir)))\n    (spit file \"write proof\")\n    (assert (= \"write proof\" (slurp file)))\n    [(select-keys caller [:session-id :turn :is-child]) (count models)\n     (str (first (map :name models))) dir]))\n"
   },
   "conformance": {
     "unicode": "(println \"Ż🐈\")",
