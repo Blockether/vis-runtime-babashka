@@ -86,7 +86,7 @@ jobs:
           [[ "$upstream" =~ ^[0-9a-f]{40}$ ]]
           schema="$RUNNER_TEMP/vis-schema"
           mkdir "$schema"
-          for name in common extension runtime-package runtime-protocol runtime-session view; do
+          for name in common extension runtime runtime-package runtime-protocol runtime-session view; do
             curl --retry 3 -fsSL \
               "https://raw.githubusercontent.com/Blockether/vis/$upstream/contract/schema/$name.json" \
               -o "$schema/$name.json"
