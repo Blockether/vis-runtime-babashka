@@ -395,7 +395,7 @@
    "members" members-text
    "record" record-text
    "publish" publish-text
-   "task_wait" done-text
+   "task.wait" done-text
    "bash_wait" shell-wait-text
    "repl_eval" repl-eval-text
    "repl_start" repl-session-text
@@ -455,7 +455,6 @@
 (defn- project-text [tool value]
   (when (and (map? value)
              (string? (get value "text"))
-             (not (str/starts-with? tool "session."))
              (not (contains? ops (get value "op"))))
     (when-let [fields (project-fields (str/lower-case (verb tool)))]
       (let [language (get value "language")]
@@ -471,12 +470,13 @@
     (when (string? tool)
       (or (project-text tool value)
           (when (= "bash" (verb tool)) (shell-text value))
-          (let [tool (verb tool)
+          (let [id tool
+                tool (verb tool)
                 op (when (map? value) (get ops (get value "op")))
                 short (if op
                         (op value)
                         (or (language-text tool value)
-                            (when-let [render (get renderers tool)] (render value))))]
+                            (when-let [render (or (get renderers id) (get renderers tool))] (render value))))]
             (when short (not-empty (limited short))))))
     (catch Exception _ nil)))
 

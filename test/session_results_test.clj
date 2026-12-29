@@ -162,7 +162,7 @@
       (expect (= "py.run_tests · Run tests" (results/text "apropos" hits)))
       (expect (= "abc · running · Build" (results/text "council.members" members)))
       (expect (= "a1 · demo.txt · 12 B" (results/text "list_attachments" attachments)))
-      (expect (= "a1 · demo.txt · 12 B" (results/text "session.get_attachment" (first attachments))))
+      (expect (= "a1 · demo.txt · 12 B" (results/text "get_attachment" (first attachments))))
       (expect (= "a1 · demo.txt · 12 B\nb2 · notes.md · 1.5 kB"
                  (results/text "list_attachments"
                                [{"id" "a1" "filename" "demo.txt" "size" 12}
@@ -195,11 +195,11 @@
 
   (it "prints a task wait as its handles and outcomes"
       (expect (= "1 done · 1 running\n#0 done · 42 passed"
-                 (results/text "session.task_wait"
+                 (results/text "task.wait"
                                {"done" [0] "pending" [1]
                                 "outcomes" [{"state" "done" "value" "42 passed"}]})))
       (expect (= "1 done\n#0 failed · failed in tool"
-                 (results/text "task_wait"
+                 (results/text "task.wait"
                                {"done" [0] "pending" []
                                 "outcomes" [{"state" "failed" "message" "failed in tool"
                                              "error" {"code" "x"}}]}))))

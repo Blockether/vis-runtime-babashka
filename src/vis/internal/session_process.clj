@@ -12,25 +12,30 @@
 
 (def ^:dynamic *call* nil)
 
+(def ^:private windows? (str/starts-with? (System/getProperty "os.name") "Windows"))
+(def shell-name (if windows? "powershell" "bash"))
+
 (defn- require-shell! []
   (when-not *call*
     (throw (ex-info "The shell tool is off in this session; process APIs cannot run."
                     {:code "shell_disabled"}))))
 
-(defn- host [name args]
+(defn- host
+  "Call a service of the shell. `part` is what its name has after the shell name."
+  [part args]
   (require-shell!)
-  (let [value (*call* (str "session." name) args)]
+  (let [value (*call* (str shell-name part) args)]
     (if-let [error (get value "__vis_file_error__")]
       (throw (ex-info (get error "message") {:code (get error "kind")}))
       value)))
 
 (defn- operation [handle op options]
-  (host "shell_operation" {:handle handle :operation op :options options}))
+  (host "_operation" {:handle handle :operation op :options options}))
 
 (defn- service
   "Call an operation that names its own task instead of holding a handle."
   [op options]
-  (host "shell_operation" {:operation op :options options}))
+  (host "_operation" {:operation op :options options}))
 
 (defn- task-id [id]
   (when-not (and (string? id) (not (str/blank? id)))
@@ -51,7 +56,7 @@
 (defn- wait! [{:keys [handle snapshot]}]
   (loop []
     (if (live? @snapshot)
-      (do (when-let [done (get-in (host "shell_wait" {:handles [handle] :timeout 600}) ["finished" 0 "snapshot"])]
+      (do (when-let [done (get-in (host "_wait" {:handles [handle] :timeout 600}) ["finished" 0 "snapshot"])]
             (reset! snapshot done))
           (recur))
       @snapshot)))
@@ -136,9 +141,6 @@
                   (reset! pending nil)
                   (send! (String. tail StandardCharsets/UTF_8) true))))))
 
-(def ^:private windows? (str/starts-with? (System/getProperty "os.name") "Windows"))
-
-(def shell-name (if windows? "powershell" "bash"))
 
 (defn- argv [cmd]
   (let [words (if (string? cmd) (process/tokenize cmd) cmd)]
@@ -194,7 +196,7 @@
                   pipe? (assoc :is_stdin_open true)
                   (and (some? in) (not= :closed in)) (assoc :stdin (input-option in in-enc)))
         _ (when pre-start-fn (pre-start-fn {:cmd cmd}))
-        task (recorded (host "shell" {:options options}))
+        task (recorded (host "" {:options options}))
         pid (get-in @(:snapshot task) ["pid"])
         stdin (when pipe? (input-stream task))
         stdout (deliver-output! out *out* out-file (delay (if (= err :out) (merged! task) (text! task "stdout"))))
@@ -281,7 +283,7 @@
            current
            (let [step (min 600 (or left 600))
                  tasks (mapv task-of pending)
-                 reply (host "shell_wait" {:handles (mapv :handle tasks) :timeout step :steerable true})
+                 reply (host "_wait" {:handles (mapv :handle tasks) :timeout step :steerable true})
                  remaining (when timeout (- timeout (/ (- (System/nanoTime) start) 1e9)))]
              (doseq [[i row] (map vector (get reply "done") (get reply "finished"))]
                (reset! (:snapshot (tasks i)) (get row "snapshot")))
@@ -320,7 +322,7 @@
    (let [options (cond-> (assoc (dissoc opts :wait :tty :stdin-open) :command command)
                    tty (assoc :is_tty true)
                    stdin-open (assoc :is_stdin_open true))
-         job (shell-job command (recorded (host "shell" {:options options})))]
+         job (shell-job command (recorded (host "" {:options options})))]
      (when (not= 0 wait) (wait-jobs [job] {:timeout wait}))
      job)))
 

@@ -116,7 +116,7 @@
       {::cancel #(cancel! peer ticket call result) ::ticket ticket ::result result})))
 
 (def ^:private shell-services
-  #{"session.shell" "session.shell_wait" "session.shell_operation"})
+  (into #{} (map #(str processes/shell-name %)) ["" "_wait" "_operation"]))
 
 (defn shell-invoker [peer revision]
   (when @(:has-shell peer)
@@ -264,30 +264,26 @@
   (and (= #{"name" "kind" "required"} (set (keys param))) (segment? name) (boolean? required)
        (contains? #{"positional_only" "positional_or_keyword" "var_positional" "keyword_only" "var_keyword"} kind)))
 
-(defn- tool-rows [guest {:strs [id path params doc] :as tool}]
-  (when-not (and (map? tool) (every? #{"id" "path" "params" "doc"} (keys tool))
+(defn- tool-rows [guest {:strs [id path params doc is_built_in] :as tool}]
+  (when-not (and (map? tool) (every? #{"id" "path" "params" "is_built_in" "doc"} (keys tool))
                  (string? id) (<= 1 (wire/size id) 128)
                  (vector? path) (seq path) (every? segment? path)
+                 (boolean? is_built_in)
                  (vector? params) (every? valid-param? params)
                  (= (count params) (count (set (map #(get % "name") params))))
                  (or (not (contains? tool "doc")) (string? doc)))
     (wire/fail! "invalid_tool" "Invalid tool declaration."))
   (cond
     (shell-services id) []
-    (str/starts-with? id "session.")
-    (let [member (subs id 8)
-          public (get {"app_open" ["app" "open"] "app_operation" ["app" "operation"]
-                       "task_wait" ["task" "wait"] "task_operation" ["task" "operation"]
-                       "view_media" ["view" "media"]} member [(str/replace member "_" "-")])]
-      [[(target guest public) tool]])
+    is_built_in [[(target guest (mapv #(str/replace % "_" "-") path)) tool]]
     :else [[(target guest path) tool]]))
 
 (defn- service-args [id params args facts]
   (case id
-    "session.grep" (if (string? (first args))
-                     (normalize params (list (assoc (or (second args) {}) :query (first args))))
-                     (normalize params args))
-    ("session.doc" "session.apropos") (normalize params (cons facts args))
+    "grep" (if (string? (first args))
+             (normalize params (list (assoc (or (second args) {}) :query (first args))))
+             (normalize params args))
+    ("doc" "apropos") (normalize params (cons facts args))
     (normalize params args)))
 
 (defn- service-result
@@ -335,7 +331,7 @@
    ["cancel"] ['([job]) "Cancel a shell job."]})
 
 (defn- tool-help [{:strs [id params doc]}]
-  (let [params (if (#{"session.doc" "session.apropos"} id) (rest params) params)
+  (let [params (if (#{"doc" "apropos"} id) (rest params) params)
         groups (group-by #(get % "kind") params)
         positional (filter #(#{"positional_only" "positional_or_keyword"} (get % "kind")) params)
         required? #(get % "required")
@@ -353,7 +349,7 @@
                   (cond-> (subvec args 0 n)
                     opts (conj opts)
                     rest-name (conj '& rest-name)))]
-    [(if (= id "session.grep") '([query] [query opts] [spec]) arities)
+    [(if (= id "grep") '([query] [query opts] [spec]) arities)
      (str (if (str/blank? doc) (str "Call " id ".") doc)
           (when (and rest-name options)
             (str " Pass options in a final map"
@@ -400,18 +396,18 @@
           (wire/fail! "binding_collision" (str "A binding already exists at " space "/" member ".")))))
     (doseq [[space member :as key] @bindings :when (not (some #{key} targets))]
       (when-let [space-ns (find-ns space)] (ns-unmap space-ns member)))
-    (doseq [[[space member] {:strs [id params] :as tool}] rows]
+    (doseq [[[space member] {:strs [id params is_built_in] :as tool}] rows]
       (let [space-ns (or (find-ns space) (create-ns space))
             v (intern space-ns member
                       (or (:fn tool)
                           (cond
-                            (= id "session.read_attachment")
+                            (= id "read_attachment")
                             (fn [& args] (read-attachment peer revision id (normalize params args)))
-                            (= id "session.fold_session")
+                            (= id "fold_session")
                             (fn fold [& args]
                               (let [proof (guest-eval/fold-span fold (second args))]
                                 (service-result @(invoke! peer revision id (normalize params args) proof))))
-                            (str/starts-with? id "session.")
+                            is_built_in
                             (fn [& args] (service-result @(invoke! peer revision id (service-args id params args facts))))
                             :else
                             ;; Open schemas may define both page-size and page_size.
